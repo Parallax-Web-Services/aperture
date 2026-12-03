@@ -1,0 +1,14 @@
+[package]
+name = "aperture"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+
+[dependencies]
+http-body = "=1.1.0"
+http-body-util = "=0.1.5"
+hyper = { version = "=1.11.1", features = ["http1", "server"] }
+hyper-util = { version = "=0.1.21", features = ["service", "tokio"] }
+laravel-rust = { version = "=0.1.5", default-features = false }
+tokio = { version = "=1.53.2", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }

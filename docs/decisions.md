@@ -42,7 +42,7 @@ Recorded: 2026-12-03.
 
 | Question | Evidence needed | Decision point |
 | --- | --- | --- |
-| Exact Laravel Rust toolchain and crate structure? | Local framework source, streaming spike and dependency audit. | M0 |
+| How should the request engine and adapter types be organized as the executable grows? | The [streaming spike](m0-streaming.md) pins Laravel Rust 0.1.5 and Rust 1.99.0. The remaining M0 work needs shared types and a dependency review. | M0 |
 | Host service manager and sandbox implementation? | Isolation tests, supported kernel capabilities and lifecycle behavior. | M1 |
 | Apache 2.4 and Nginx reference versions? | Representative configs and supported deployment targets. | M1/M2 |
 | How are regex dialects preserved safely? | Compatibility fixtures, execution limits and engine tradeoffs. | M2 |
@@ -64,5 +64,6 @@ The MariaDB/MySQL analogy guides migration experience. It does not imply shared 
 | Date | Change |
 | --- | --- |
 | 2026-12-03 | Initial direction and proposed engineering baseline captured. |
+| 2026-12-03 | Adopted separate Laravel administration and raw streaming routers for the M0 executable. The loopback tests and dependency pins are recorded in [the spike](m0-streaming.md). |
 
 Add a focused decision entry when implementation evidence resolves an open choice. Record alternatives, the reason selected, affected contracts and migration consequences. Preserve user-authorized direction unless a later explicit decision changes it.

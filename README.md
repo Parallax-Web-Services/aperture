@@ -8,7 +8,7 @@ High availability routing, native site isolation, autoscaling, HMVC composition 
 
 ## Status
 
-This is the initial engineering documentation tranche, dated **2026-12-03**. It records the product direction and proposes implementation contracts. It contains no server implementation, released CLI, verified deployment or performance results. Examples marked as draft describe interfaces to build.
+The first M0 executable runs a raw HTTP/1 streaming fixture and a separate Laravel Rust health endpoint on loopback. The [M0 streaming spike](docs/m0-streaming.md) records how to run it and which behaviors the tests verified. Site hosting, Apache and Nginx compatibility, and distributed routing remain future milestones.
 
 The approved direction comes from the project discussion. Specific schemas, process boundaries, platform choices and milestone ordering remain engineering proposals unless the decision register says otherwise.
 
@@ -66,7 +66,7 @@ The diagram shows responsibilities, not a deployed topology. Nucleus node-side e
 | [References](docs/references.md) | Official technical sources and their limits. |
 | [Engineering handoff](AGENTS.md) | Working rules for contributors and coding agents. |
 
-## First implementation target
+## First site-hosting target
 
 Serve one static fixture and one Laravel PHP fixture from separate native sandboxes on an isolated Linux test node. Preserve a small, declared Apache or Nginx configuration profile and prove response equivalence. Replace an instance, reject an invalid configuration, and demonstrate that one site's filesystem or resource abuse cannot affect another site's data.
 

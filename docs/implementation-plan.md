@@ -1,6 +1,6 @@
 # Implementation plan
 
-Status: proposed initial sequence, 2026-12-03. These are work packages and exit criteria, not completed features or time estimates.
+Status: proposed initial sequence, 2026-12-03. The [M0 streaming spike](m0-streaming.md) records the first implemented work package and its evidence.
 
 ## Delivery principle
 
