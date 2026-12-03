@@ -19,6 +19,10 @@ Aperture is built for applications that need to stay online and respond quickly 
 
 Aperture serves HTTP/1.1, HTTP/2 and HTTP/3 over QUIC. Its data listener streams requests to configured backends or runs a local upload fixture. Its separate loopback administration listener serves Laravel's health endpoint and an Apache-style server status page. [Transport evidence and limits](docs/m0-streaming.md)
 
+### Static site hosting
+
+The Laravel Rust gateway can serve a static site through an isolated Rust worker. Each worker opens files inside one read-only public directory. The Apache 2.4.52 comparison exercises GET and HEAD, directory indexes, single byte ranges, cache validators, and access denials. [Run a static site](docs/static-sites.md)
+
 ### Load balancing and live server status
 
 Choose `round_robin` or `least_connections` in the backend pool configuration. Aperture automatically skips unhealthy, saturated, or unauthorized servers. The administration page at `/server-status` shows the backend serving each active request, recent replies, and per-server traffic. Plain text and JSON views are available.
@@ -41,7 +45,7 @@ Register a hostname for a configured site with `add vhost shop.example.test for 
 
 Applications can select a default or request a connection by name. FoundationDB requires the `foundationdb` Cargo feature and the native client library. [Configure named connections](docs/in-memory-database.md#configure-named-connections) · [Software provenance policy and engine decisions](docs/software-provenance.md)
 
-Nucleus and Nebula form Parallax’s distributed private cloud. Nucleus manages trusted compute membership and workload lifecycle. Nebula supplies private connectivity. Site hosting, Apache and Nginx compatibility, multi-host availability, storage qualification, and first-party video remain on the [implementation plan](docs/implementation-plan.md).
+Nucleus and Nebula form Parallax’s distributed private cloud. Nucleus manages trusted compute membership and workload lifecycle. Nebula supplies private connectivity. PHP hosting, broader Apache and Nginx compatibility, multi-host availability, storage qualification, and first-party video remain on the [implementation plan](docs/implementation-plan.md).
 
 ## Run locally
 
@@ -120,7 +124,7 @@ The same Aperture application runs on each gateway host. It keeps administration
 
 ## First site-hosting target
 
-Serve one static fixture and one Laravel PHP fixture from separate native sandboxes on an isolated Linux test node. Preserve a small, declared Apache or Nginx configuration profile and prove response equivalence. Replace an instance, reject an invalid configuration, and demonstrate that one site's filesystem or resource abuse cannot affect another site's data.
+The static fixture now runs through an isolated worker. The next target is a Laravel PHP fixture in its own PHP-FPM sandbox. Compare front-controller requests with Apache, enforce per-site resource budgets, and exercise instance replacement and configuration rollback.
 
 That establishes a real server, real application support and real isolation before distributed scaling is claimed. Native WebSocket transport and the multi-node control contracts are designed from the beginning and exercised in the following milestones.
 

@@ -209,9 +209,11 @@ dependencies = [
  "h3-quinn",
  "http-body",
  "http-body-util",
+ "httpdate",
  "hyper",
  "hyper-util",
  "laravel-rust",
+ "percent-encoding",
  "quinn",
  "redis",
  "rustix",
@@ -223,6 +225,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tokio-rustls",
+ "tokio-util",
  "tower",
 ]
 

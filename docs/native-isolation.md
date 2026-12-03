@@ -6,6 +6,8 @@ Date: 2026-12-03
 
 The [load-balancing demo](load-balancing.md#run-the-fabric-demo) exercises two synthetic HTTP workers in separate Linux namespaces. Each worker checks its own read-only release, writable scratch, and sibling-file exclusion. The production admission and resource controls below remain design requirements.
 
+The fixed [static site worker](static-sites.md) grants one immutable public directory by file descriptor, a loopback listener, and the worker's own runtime libraries. Its file opens enforce the document-root boundary in the kernel. The acceptance fixture checks sibling-file exclusion and verifies which release continues serving after a directory replacement.
+
 ## Purpose
 
 Every site instance runs inside an operating-system-enforced sandbox. This includes static sites, Laravel Rust and Go executables, PHP applications, WordPress, Magento, background workers, and application-owned WebSocket handlers. Scaling a site creates another isolated instance with the same policy.
