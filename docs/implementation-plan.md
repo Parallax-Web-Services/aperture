@@ -16,7 +16,7 @@ All site workloads in every slice remain sandboxed. Isolation is not a post-MVP 
 | M1: One host | Static and Laravel PHP fixture sites in separate native sandboxes | Supported config behavior matches reference server; cross-site access and resource interference tests pass. |
 | M2: Compatibility breadth | Apache and Nginx profiles with application fixtures | Directive/context matrix, `.htaccess` update behavior and HTTP/FastCGI differential results published. |
 | M3: Distributed routing | Two independent hosts, Nebula connectivity and Nucleus lifecycle adapter | Host/process/control-path failure scenarios demonstrate the stated availability boundary. |
-| M3: Native state | Tenant-scoped in-memory database binding on independent hosts with durable recovery for authoritative writes | Surviving write quorum retains acknowledged state and rejects stale ownership. Durable recovery restores state after total memory loss under the tested policy. |
+| M3: Native state | Tenant-scoped bindings on independent hosts for in-memory state and durable transactions | Cache loss stays within the declared budget. The transactional profile retains acknowledged writes, rejects stale ownership, and recovers after total memory loss. |
 | M4: Autoscaling | Per-site capacity controller, warmup, readiness and drain | Load-driven expansion/contraction with capacity caps and no premature routing. |
 | M5: HMVC | Logical component API with local and remote adapters | Context, authorization, cancellation, recursion budgets and ambiguous-write behavior verified. |
 | M6: Realtime authority | Native WebSocket runtime plus game-room, MMO zone or shard, and lot-auction fixtures | Drain/reconnect, ordered durable bids, deduplication, bounded simulation recovery, and fenced failover demonstrated. |
@@ -32,7 +32,7 @@ Establish the smallest executable Aperture project and a reproducible test envir
 
 ### Work
 
-1. Inspect the repository and existing instructions. Pin the actual Laravel Rust revision, Rust toolchain and required libraries. Record source and licensing information for dependencies.
+1. Inspect the repository and existing instructions. Pin the actual Laravel Rust revision, Rust toolchain and required libraries. Record dependency sources, licenses, governance, and distribution evidence under the [software provenance policy](software-provenance.md).
 2. Demonstrate a raw streaming HTTP service and a separate administration endpoint. Confirm framework defaults cannot mutate proxied bodies or attach application session behavior.
 3. Define stable site/instance identities, a runtime adapter interface and a minimal configuration diagnostic model. Keep the interfaces in-process until a cross-process boundary needs a protocol.
 4. Choose a Linux sandbox backend and demonstrate enforced site identity, filesystem separation and resource limits. Record host feature requirements; reject unsupported hosts.

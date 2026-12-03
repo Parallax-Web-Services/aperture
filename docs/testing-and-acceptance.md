@@ -67,7 +67,7 @@ For HMVC, test local/remote equivalence, scoped identity, parent deadline exhaus
 
 For each lot auction, inject failure before commit, after commit but before acknowledgement, and during authority reassignment. Retry the same command concurrently through different gateways. Assert one authoritative accepted outcome per idempotency key, durable result recovery, and rejection of stale authority. A reconnecting client must recover ordered events or an authoritative snapshot. Run corresponding ownership and reconnect tests for game rooms. See [realtime games and bidding](realtime-games-and-bidding.md).
 
-Run the [in-memory database](in-memory-database.md) qualification under load. Measure p95 and p99 latency, interruption, and observed data loss before, during, and after a named failure. Report successes and errors alongside latency so a degraded workload cannot appear healthy by dropping slow operations.
+Qualify each selected database engine and topology under its workload. Measure p95 and p99 latency, interruption, and observed data loss before, during, and after a named failure. Report successes and errors alongside latency so a degraded workload cannot appear healthy by dropping slow operations. [Database qualification](in-memory-database.md#first-qualification)
 
 | Workload | End-to-end evidence |
 | --- | --- |

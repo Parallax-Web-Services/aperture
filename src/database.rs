@@ -11,7 +11,6 @@ use rustls::pki_types::{CertificateDer, pem::PemObject};
 use serde::Deserialize;
 use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
-use tarantool_rs::ExecutorExt;
 use tokio::sync::OnceCell;
 use tokio::time::timeout;
 
@@ -29,11 +28,10 @@ struct Config {
 #[derive(Deserialize)]
 #[serde(tag = "driver", rename_all = "lowercase", deny_unknown_fields)]
 enum DriverConfig {
-    Tarantool {
-        address: String,
-        credentials: Option<Credentials>,
+    FoundationDb {
+        cluster_file: String,
     },
-    Picodata {
+    YugabyteDb {
         url_env: String,
     },
     Aerospike {
@@ -55,8 +53,9 @@ struct Credentials {
 
 /// Engine-specific handles preserve each driver's native operations.
 pub enum Connection {
-    Tarantool(tarantool_rs::Connection),
-    Picodata(PgPool),
+    #[cfg(feature = "foundationdb")]
+    FoundationDb(foundationdb::Database),
+    YugabyteDb(PgPool),
     Aerospike(aerospike::Client),
     Valkey(ConnectionManager),
 }
@@ -75,6 +74,9 @@ pub enum DatabaseError {
     UnknownConnection(String),
     #[error("no default database connection is configured")]
     NoDefault,
+    #[cfg(not(feature = "foundationdb"))]
+    #[error("database connection '{0}' requires an Aperture build with --features foundationdb")]
+    FoundationDbUnavailable(String),
     #[error("database connection '{name}' ({driver}) has {reason}")]
     InvalidOptions {
         name: String,
@@ -123,6 +125,13 @@ impl DatabaseManager {
         })?;
         if connections.keys().any(|name| !valid_name(name)) {
             return Err(DatabaseError::InvalidName);
+        }
+        #[cfg(not(feature = "foundationdb"))]
+        if let Some((name, _)) = connections
+            .iter()
+            .find(|(_, config)| matches!(config, DriverConfig::FoundationDb { .. }))
+        {
+            return Err(DatabaseError::FoundationDbUnavailable(name.clone()));
         }
         if let Some(name) = &default
             && !connections.contains_key(name)
@@ -206,8 +215,8 @@ fn valid_name(name: &str) -> bool {
 impl DriverConfig {
     fn driver(&self) -> &'static str {
         match self {
-            Self::Tarantool { .. } => "tarantool",
-            Self::Picodata { .. } => "picodata",
+            Self::FoundationDb { .. } => "foundationdb",
+            Self::YugabyteDb { .. } => "yugabytedb",
             Self::Aerospike { .. } => "aerospike",
             Self::Valkey { .. } => "valkey",
         }
@@ -232,26 +241,28 @@ impl DriverConfig {
         };
 
         match self {
-            Self::Tarantool {
-                address,
-                credentials,
-            } => {
-                if address.is_empty() {
-                    return Err(invalid("an empty address"));
+            Self::FoundationDb { cluster_file } => {
+                if cluster_file.trim().is_empty() || cluster_file.contains('\0') {
+                    return Err(invalid("an invalid cluster file path"));
                 }
-                let mut builder = tarantool_rs::Connection::builder();
-                builder.timeout(PING_TIMEOUT);
-                if let Some(credentials) = credentials {
-                    let password = secret(&credentials.password_env)?;
-                    builder.auth(&credentials.username, password.as_str());
+                #[cfg(feature = "foundationdb")]
+                {
+                    use foundationdb::options::DatabaseOption;
+
+                    let db =
+                        foundationdb::Database::from_path(cluster_file).map_err(|_| failed())?;
+                    db.set_option(DatabaseOption::TransactionTimeout(
+                        CONNECT_TIMEOUT.as_millis() as i32,
+                    ))
+                    .map_err(|_| failed())?;
+                    db.set_option(DatabaseOption::TransactionRetryLimit(0))
+                        .map_err(|_| failed())?;
+                    Ok(Connection::FoundationDb(db))
                 }
-                builder
-                    .build(address.clone())
-                    .await
-                    .map(Connection::Tarantool)
-                    .map_err(|_| failed())
+                #[cfg(not(feature = "foundationdb"))]
+                Err(DatabaseError::FoundationDbUnavailable(name.to_owned()))
             }
-            Self::Picodata { url_env } => {
+            Self::YugabyteDb { url_env } => {
                 let url = secret(url_env)?;
                 if !(url.starts_with("postgres://") || url.starts_with("postgresql://")) {
                     return Err(invalid("an invalid PostgreSQL URL"));
@@ -264,7 +275,7 @@ impl DriverConfig {
                     .acquire_timeout(CONNECT_TIMEOUT)
                     .connect_with(options)
                     .await
-                    .map(Connection::Picodata)
+                    .map(Connection::YugabyteDb)
                     .map_err(|_| failed())
             }
             Self::Aerospike {
@@ -339,8 +350,9 @@ impl DriverConfig {
 impl Connection {
     pub fn driver(&self) -> &'static str {
         match self {
-            Self::Tarantool(_) => "tarantool",
-            Self::Picodata(_) => "picodata",
+            #[cfg(feature = "foundationdb")]
+            Self::FoundationDb(_) => "foundationdb",
+            Self::YugabyteDb(_) => "yugabytedb",
             Self::Aerospike(_) => "aerospike",
             Self::Valkey(_) => "valkey",
         }
@@ -348,8 +360,12 @@ impl Connection {
 
     async fn ping(&self) -> bool {
         match self {
-            Self::Tarantool(connection) => connection.ping().await.is_ok(),
-            Self::Picodata(pool) => sqlx::raw_sql("SELECT 1").execute(pool).await.is_ok(),
+            #[cfg(feature = "foundationdb")]
+            Self::FoundationDb(db) => match db.create_trx() {
+                Ok(transaction) => transaction.get_read_version().await.is_ok(),
+                Err(_) => false,
+            },
+            Self::YugabyteDb(pool) => sqlx::raw_sql("SELECT 1").execute(pool).await.is_ok(),
             Self::Aerospike(client) => client
                 .info(&AdminPolicy::default(), &["build"])
                 .await

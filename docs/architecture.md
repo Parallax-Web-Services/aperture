@@ -13,7 +13,7 @@ The same identity and policy model covers HTTP requests, WebSocket sessions and 
 | Component | Owns | Boundary |
 | --- | --- | --- |
 | Aperture | HTTP/TLS serving, configuration behavior, endpoint selection, streaming, protocol adapters, HMVC dispatch and connection lifecycle | Does not execute arbitrary tenant code in the shared process. |
-| Aperture in-memory database | Tenant-scoped state bindings, replication, recovery, and the declared commit boundary | Has its own failure and resource boundary. Business logic runs with the application authority. |
+| Aperture database connectivity | Named connections to Valkey, YugabyteDB, FoundationDB, and Aerospike. Planned tenant-scoped bindings specify replication, recovery, and the commit boundary for each workload. | Each store has its own failure and resource boundary. Business logic runs with the application authority. |
 | Nucleus | Node identity, enrollment, inventory, sandbox lifecycle, placement and desired replica counts | Does not adjudicate bids or game rules. |
 | Nebula | Private connectivity between enrolled machines | Connectivity alone does not grant site or operation authorization. |
 | Positronic Control Plane | Site-facing policy and management workflows | Is outside the request critical path. |
@@ -33,7 +33,7 @@ flowchart TB
     Nucleus["Nucleus membership and policy"] -.-> Engine
     Engine --> Static["Static site sandbox"]
     Engine --> App["Application sandbox"]
-    App --> Data["Scoped in-memory database binding"]
+    App --> Data["Tenant-scoped database binding"]
     Engine --> Components["Authorized component dispatch"]
     Components --> Local["Local sandbox endpoint"]
     Components --> Remote["Remote endpoint over Nebula"]
@@ -81,7 +81,7 @@ Host failure, process failure, stale membership, network partition, exhausted ca
 
 Nucleus supplies approved workload endpoints. Aperture combines those with current health observations. Existing routes can survive a management outage only within their explicit trust and validity policy. Write authorities stop accepting work when they lose valid ownership or the required durable-state guarantees.
 
-Machine-level availability requires independent hosts and an ingress path able to reach a survivor. Evaluate each workload across ingress, ready compute, required state, and external dependencies. The [in-memory database](in-memory-database.md) has its own replication, recovery, and placement policy. After losing a WebSocket connection, the client reconnects and recovers application state.
+Machine-level availability requires independent hosts and an ingress path able to reach a survivor. Evaluate each workload across ingress, ready compute, required state, and external dependencies. Each database binding needs an engine-specific replication, recovery, and placement policy. After losing a WebSocket connection, the client reconnects and recovers application state. [Database connectivity and resilient state](in-memory-database.md)
 
 ## Initial scope
 

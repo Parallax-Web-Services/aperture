@@ -27,7 +27,7 @@ const HEALTH_PATH: &str = "/healthz";
 const MAX_BODY_BYTES: usize = 1024 * 1024;
 
 fn main() -> Result<ExitCode, Box<dyn Error>> {
-    let databases = DatabaseManager::from_env()?;
+    let databases = DatabaseManager::from_env().map_err(|error| error.to_string())?;
     let app = Application::configure()
         .replace_env(Env::default())
         .with_services(move |services| {

@@ -4,7 +4,7 @@
 
 Aperture is both **Parallax's distributed web server** and **one Laravel Rust application**. It aims to replace Apache and Nginx while preserving supported configurations and application behavior.
 
-Aperture is built for applications that need to stay online and respond quickly through host failures, deployments, and traffic spikes. Native high availability covers ingress, application instances, and the state each operation needs. The planned in-memory database keeps active data in memory, replicates it across independent hosts, and provides durable recovery for authoritative writes. [High availability design](docs/high-availability-and-autoscaling.md) · [In-memory database](docs/in-memory-database.md)
+Aperture is built for applications that need to stay online and respond quickly through host failures, deployments, and traffic spikes. Its high availability design covers ingress, application instances, and the state each operation needs. Resilient in-memory storage is a goal for hot data. Orders, bids, and other authoritative writes need a durable commit and a tested recovery path. [High availability design](docs/high-availability-and-autoscaling.md) · [Database design](docs/in-memory-database.md)
 
 ## Target workloads
 
@@ -19,7 +19,18 @@ Aperture is built for applications that need to stay online and respond quickly 
 
 The M0 executable runs a streaming upload fixture and a separate Laravel Rust health endpoint on loopback. It serves cleartext HTTP/1.1 and prior-knowledge HTTP/2. With a certificate and key, it serves HTTP/1.1 and HTTP/2 with TLS 1.2 or 1.3, and HTTP/3 over QUIC with TLS 1.3. The tests cover byte-preserving streaming, multiplexing, upload limits, certificate verification, and shutdown. [Transport evidence and limits](docs/m0-streaming.md)
 
-The application supplies [named database connections](docs/in-memory-database.md#configure-named-connections) for Tarantool, Picodata, Aerospike, and Valkey. Site hosting, Apache and Nginx compatibility, multi-host availability and storage qualification, and first-party video remain on the [implementation plan](docs/implementation-plan.md).
+### Native database connectivity
+
+| Engine | Role in Aperture |
+| --- | --- |
+| Valkey | In-memory caching and coordination |
+| YugabyteDB | Distributed SQL through the PostgreSQL-compatible YSQL interface |
+| FoundationDB | Distributed ACID transactions over ordered keys |
+| Aerospike | Hyperscale NoSQL record storage |
+
+Applications can select a default or request a connection by name. FoundationDB requires the `foundationdb` Cargo feature and the native client library. [Configure named connections](docs/in-memory-database.md#configure-named-connections) · [Software provenance policy and engine decisions](docs/software-provenance.md)
+
+Nucleus and Nebula form Parallax’s distributed private cloud. Nucleus manages trusted compute membership and workload lifecycle. Nebula supplies private connectivity. Site hosting, Apache and Nginx compatibility, multi-host availability, storage qualification, and first-party video remain on the [implementation plan](docs/implementation-plan.md).
 
 ## Run locally
 
@@ -68,7 +79,7 @@ flowchart TB
     RouterA <-->|"Nebula private connectivity"| RouterB
     Nucleus -. "Membership and endpoints" .-> RouterA
     Nucleus -. "Membership and endpoints" .-> RouterB
-    SiteA --> State["Replicated in-memory database"]
+    SiteA --> State["Tenant-scoped database connections"]
     SiteB --> State
 ```
 
@@ -84,7 +95,8 @@ The same Aperture application runs on each gateway host. It keeps administration
 | [Runtime support](docs/runtime-support.md) | Application adapters, state and background processes. |
 | [HMVC and routing](docs/hmvc-and-routing.md) | Component identity, dispatch, context and failure semantics. |
 | [High availability and autoscaling](docs/high-availability-and-autoscaling.md) | Membership, health, placement, scaling and drains. |
-| [In-memory database](docs/in-memory-database.md) | State guarantees, replication, persistence, and workload targets. |
+| [Database connectivity and resilient state](docs/in-memory-database.md) | Named drivers, in-memory and durable state, and workload targets. |
+| [Software provenance](docs/software-provenance.md) | Parallax review policy, engine selection evidence, and open verification work. |
 | [Realtime games and bidding](docs/realtime-games-and-bidding.md) | WebSocket sessions, ownership, bid ordering and recovery. |
 | [Live video](docs/live-video.md) | First-party ingest, packaging, and playback scope. |
 | [Integration contracts](docs/integration-contracts.md) | Proposed boundaries with Nucleus, Nebula and runtime adapters. |

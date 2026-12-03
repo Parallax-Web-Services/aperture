@@ -1,0 +1,37 @@
+# Parallax software provenance policy
+
+Aperture adopts this policy for third-party software it builds, runs, or distributes, including native clients, build tools, and test images. Other Parallax projects can use the same review record. A license establishes rights to use and distribute a component. A provenance review establishes who can change it, build it, and deliver it to Parallax.
+
+## Review requirements
+
+For each new component or material change, record its purpose, version or revision, deployment scope, review date, evidence links, and outstanding questions. Document each of the following.
+
+| Area | Evidence to record |
+| --- | --- |
+| Corporate ownership and control | Identify the legal entity and jurisdiction, parent and controlling interests, and any disclosed voting or board rights. Record unknown beneficial ownership explicitly. |
+| Governance and principal maintainers | Identify the governing body, maintainers with merge or release authority, and how those roles are assigned or transferred. Review bindings and forks separately from their upstream engine. |
+| Commercial sponsors | Record disclosed investors, sponsors, and funded maintainers. Identify any documented rights over technical decisions or distribution. |
+| Transitive dependencies | Inventory resolved runtime and build dependencies, native libraries, generated bindings, and image base layers. Retain the lockfile or SBOM for the reviewed build and investigate changes in publishers or origins. |
+| Build and distribution | Trace source revision through build infrastructure to release publisher, registry, and artifact. Record immutable revisions or digests, signing or attestation evidence where available, and how the consumed artifact was verified. |
+
+Record a decision to adopt, defer, or exclude, the person or team making it, its scope, and the evidence still needed. Reopen the review when control, release maintainers, source location, build infrastructure, or distribution channels change. On upgrades, compare the resolved dependencies and artifact identities against the previous record. Keep known gaps visible when selecting candidates or qualifying a production release.
+
+## Aperture engine decisions
+
+The Aperture project selected the following roles on 2026-12-03. The evidence identifies principal organizations and some disclosed participants. Beneficial ownership, the complete investor and sponsor chains, release permissions, transitive publishers, and builder attestations remain open across the stack.
+
+| Engine | Decision | Principal organization and evidence |
+| --- | --- | --- |
+| Valkey | Retain for caching and coordination | Linux Foundation project governed by its maintainer Technical Steering Committee. The Foundation lists industry supporters including AWS, Google Cloud, and Oracle. [Project leadership](https://valkey.io/leadership/) · [Linux Foundation partners](https://www.linuxfoundation.org/press/valkey-welcomes-new-partners-amid-growing-momentum) |
+| YugabyteDB | Select for distributed SQL | YugabyteDB, Inc. identifies its headquarters in Sunnyvale, California and publishes a list of investors. The database server is Apache-2.0 licensed and provides the PostgreSQL-compatible YSQL interface. [Company and investors](https://www.yugabyte.com/about/) · [Corporate identity](https://trust.yugabyte.com/privacy-compliance/privacy-policy/) · [Database FAQ](https://docs.yugabyte.com/stable/faq/general/) |
+| FoundationDB | Select for distributed transactions | Apple publishes the upstream engine and native client. The Rust binding has a separate community-maintained repository and release path. [Apple upstream](https://github.com/apple/foundationdb) · [Rust binding](https://github.com/foundationdb-rs/foundationdb-rs) |
+| Aerospike | Retain for hyperscale NoSQL | Aerospike, Inc. is a Delaware corporation with headquarters in California, LEI `25490068S7QZKI0C7I33`. Its disclosed investors include Sumeru Equity Partners and Alsop Louie Partners. [LEI issuer record](https://lei.bloomberg.com/leis/view/25490068S7QZKI0C7I33) · [Company financing announcement](https://aerospike.com/press-release/aerospike-closes-109m-in-growth-capital-from-sumeru-equity-partners/) |
+| Tarantool | Remove from Aperture | The project identifies VK Tech and its Moscow address. Aperture excluded this engine on corporate-backing grounds. [Tarantool contacts](https://www.tarantool.io/contacts/) |
+| Picodata | Remove from Aperture | Moscow-based Picodata LLC identifies itself as part of Arenadata Group. Aperture excluded this engine on corporate-backing grounds. [Company and group](https://picodata.io/en/about/) · [Registered address](https://www.picodata.io/about/) |
+| VoltDB | Alternative outside the selected stack | Volt Active Data, Inc. is based in Bedford, Massachusetts. Its in-memory transactional model and stored procedures would require a separate integration and workload review. [Company](https://www.voltactivedata.com/company/contact/) · [Execution model](https://docs.voltactivedata.com/v15docs/UsingVoltDB/IntroHowVoltDBWorks.php) |
+
+## Artifacts used by Aperture
+
+The Rust clients are SQLx for YugabyteDB, redis-rs for Valkey, Aerospike's Rust client, and foundationdb-rs over the FoundationDB C client. Cargo records the resolved graph, registry checksums, and Git revision. The FoundationDB binding is pinned to upstream commit `c5076331d5e535d74f9f493bcad62671097532ff` for its process-wide network startup and shutdown handling. [Manifest](../Cargo.toml) · [Lockfile](../Cargo.lock) · [Binding source](https://github.com/foundationdb-rs/foundationdb-rs/blob/c5076331d5e535d74f9f493bcad62671097532ff/foundationdb/src/api.rs)
+
+For the Linux x86-64 fixture, the native `libfdb_c.x86_64.so` matched the SHA-256 digest in Apple's 7.4.8 release manifest, `0a3bf7cbc4b95e47571976e282c01ef819cbecd4feb26786650e58155c744fd4`. All four disposable server images are pinned by registry digest in the test harness. These pins identify the tested inputs. Verification of the upstream build processes and base-image supply chains remains open. [Apple release manifest](https://api.github.com/repos/apple/foundationdb/releases/tags/7.4.8) · [Fixture image pins](../tests/database_fixtures.py)

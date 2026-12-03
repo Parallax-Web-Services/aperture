@@ -25,7 +25,8 @@ Recorded: 2026-12-03.
 | D13 | Offer live video as a first-party Aperture service | Accept RTMP and RTMPS publishing and serve HLS playback over HTTPS. See [live video](live-video.md). |
 | D14 | Provide resilient in-memory database storage | Keep active state in memory and expose explicit replication, durability, and recovery guarantees through scoped application bindings. See [in-memory database](in-memory-database.md). |
 | D15 | Target mission-critical and latency-sensitive workloads | Use e-commerce, live auctions, multiplayer games including MMOs, and live video as availability and latency qualification profiles. |
-| D16 | Support Tarantool, Picodata, Aerospike, and Valkey through named Laravel Rust connections | Allow applications to choose a default and use each driver's native operations. Qualify durability and failover per binding. |
+| D16 | Support Valkey, YugabyteDB, FoundationDB, and Aerospike through named Laravel Rust connections | Select caching and coordination, SQL, transactional key-value, or NoSQL record storage by workload. Qualify durability and failover per binding. |
+| D17 | Apply the Parallax software provenance policy to Aperture | Review corporate control, governance, sponsors, transitive dependencies, and release infrastructure as part of component selection. [Policy and decision record](software-provenance.md) |
 
 ## Proposed defaults
 
@@ -70,5 +71,6 @@ The MariaDB/MySQL analogy guides migration experience. It does not imply shared 
 | --- | --- |
 | 2026-12-03 | Initial direction and proposed engineering baseline captured. |
 | 2026-12-03 | Adopted separate Laravel administration and raw streaming routers for the M0 executable. The loopback tests and dependency pins are recorded in [the spike](m0-streaming.md). |
+| 2026-12-03 | Revised D16 after the corporate backing review. Removed Tarantool and Picodata, selected YugabyteDB and FoundationDB, and retained Valkey and Aerospike. VoltDB remains an alternative outside the selected stack. [Evidence and review scope](software-provenance.md) |
 
 Add a focused decision entry when implementation evidence resolves an open choice. Record alternatives, the reason selected, affected contracts and migration consequences. Preserve user-authorized direction unless a later explicit decision changes it.

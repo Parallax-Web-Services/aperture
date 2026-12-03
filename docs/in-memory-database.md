@@ -1,21 +1,17 @@
-# Resilient in-memory database
+# Native database connectivity and resilient in-memory state
 
-Aperture will provide first-party database bindings for latency-sensitive application state. Tarantool, Picodata, Aerospike, and Valkey are available as named drivers in the Laravel Rust application. The cluster placement, replication, and persistence policy determines which bindings can meet a workload's recovery targets.
+Aperture's Laravel Rust application exposes Valkey for caching and coordination, YugabyteDB for distributed SQL, FoundationDB for distributed transactions, and Aerospike for hyperscale NoSQL records. Resilient in-memory storage is a workload goal. Each engine has its own storage model, commit semantics, and recovery requirements. Nucleus supplies compute membership and workload lifecycle, and Nebula supplies private connectivity. [Architecture](architecture.md) · [Engine selection and provenance](software-provenance.md)
 
 ## Configure named connections
 
-Set `APERTURE_DATABASE_CONFIG` to a JSON file maintained by the Aperture operator. The file specifies a default connection and any number of named connections. URLs and passwords come from the environment variables named in the file. If the file is omitted, the HTTP listeners can start without a database configuration.
+Set `APERTURE_DATABASE_CONFIG` to an operator-managed JSON file. The default is optional. Names can contain ASCII letters, digits, underscores, and hyphens. URLs and passwords come from the environment variables named in the file. With the setting unset, the HTTP listeners can start independently. The four-driver example requires the FoundationDB build described below.
 
 ```json
 {
   "default": "orders",
   "connections": {
-    "auctions": {
-      "driver": "tarantool",
-      "address": "127.0.0.1:3301",
-      "credentials": {"username": "aperture", "password_env": "TARANTOOL_PASSWORD"}
-    },
-    "orders": {"driver": "picodata", "url_env": "PICODATA_URL"},
+    "orders": {"driver": "yugabytedb", "url_env": "YUGABYTE_URL"},
+    "ledger": {"driver": "foundationdb", "cluster_file": "/etc/aperture/ledger.cluster"},
     "players": {"driver": "aerospike", "seeds": ["127.0.0.1:3000"]},
     "sessions": {"driver": "valkey", "url_env": "VALKEY_URL"}
   }
@@ -24,26 +20,34 @@ Set `APERTURE_DATABASE_CONFIG` to a JSON file maintained by the Aperture operato
 
 | Driver | Native client | Connection settings |
 | --- | --- | --- |
-| Tarantool | `tarantool-rs` 0.0.10 (MIT), IPROTO | `address` and optional `credentials`. Use a trusted private transport for the current IPROTO client. [Driver](https://docs.rs/tarantool-rs/0.0.10/tarantool_rs/) |
-| Picodata | SQLx 0.9.0 (MIT or Apache-2.0), PostgreSQL wire protocol | `url_env` names a `postgres://` or `postgresql://` URL. Use `sslmode=verify-full` with a trusted certificate for TLS deployments. SQL features follow the Picodata server. [SQLx PostgreSQL options](https://docs.rs/sqlx/0.9.0/sqlx/postgres/struct.PgConnectOptions.html) · [Picodata SQL](https://docs.picodata.io/picodata/stable/reference/sql/transactions/) |
+| YugabyteDB | SQLx 0.9.0 (MIT or Apache-2.0), PostgreSQL wire protocol | `url_env` names a `postgres://` or `postgresql://` URL for a YSQL endpoint. Use `sslmode=verify-full` and a trusted CA for TLS deployments. The pool allows eight connections per name. [YugabyteDB YSQL](https://docs.yugabyte.com/stable/api/ysql/) · [SQLx options](https://docs.rs/sqlx/0.9.0/sqlx/postgres/struct.PgConnectOptions.html) |
+| FoundationDB | Community Rust binding over Apple's native 7.4 C API | `cluster_file` is the operator's FoundationDB cluster file containing its identity and coordinators. Point each name at the intended cluster. The client requests a read version for the live health probe. [Cluster files](https://apple.github.io/foundationdb/administration.html#cluster-file) · [Binding revision](https://github.com/foundationdb-rs/foundationdb-rs/tree/c5076331d5e535d74f9f493bcad62671097532ff) |
 | Aerospike | Aerospike Rust client 3.0.0 (Apache-2.0) | `seeds` lists cluster endpoints. Optional `credentials` select internal authentication. Set `tls_ca_file` and use `host:tls-name:port` seeds for certificate-verified TLS. [Aerospike Rust client](https://aerospike.com/docs/develop/client/rust/) |
 | Valkey | redis-rs 1.7.0 (BSD-3-Clause), RESP | `url_env` names a `redis://` or `rediss://` URL for a reachable server endpoint. [Valkey protocol](https://valkey.io/topics/protocol/) · [redis-rs connection manager](https://docs.rs/redis/1.7.0/redis/aio/struct.ConnectionManager.html) |
 
-Resolve `aperture::database::DatabaseManager` through Laravel Rust's service container. Use `default_connection().await` or `connection("auctions").await`. Aperture opens each client on first use and reuses it. Each `Connection` variant exposes its driver's own operations and server guarantees.
+Resolve `aperture::database::DatabaseManager` through Laravel Rust's service container. Use `default_connection().await` or `connection("ledger").await`. Aperture initializes a named client on first use and reuses it. Each `Connection` variant exposes the native driver. FoundationDB transactions default to a five-second timeout and zero retries through the native error handler. Applications must resolve an ambiguous commit by operation ID before resubmitting a mutation.
+
+### Build and probe
+
+The standard build includes Valkey, YugabyteDB, and Aerospike. For a configuration containing `foundationdb`, install libclang for the build and Apple's FoundationDB 7.4.8 client package for linking and runtime. The Rust binding includes the 7.4 API headers and manages one client network thread per process. A build missing the feature rejects an active FoundationDB configuration at startup. [FoundationDB client packages](https://github.com/apple/foundationdb/releases/tag/7.4.8)
 
 ```sh
-cargo run --locked -- db:ping
-cargo run --locked -- db:ping sessions
+cargo build --locked --features foundationdb
+./target/debug/aperture db:ping
+./target/debug/aperture db:ping ledger
 ```
 
 `db:ping` performs a live read-only probe and exits nonzero on failure. The existing HTTP `/healthz` endpoint reports Laravel's boot state, so a database probe does not sit on the streaming request path. Database connections are supplied by the operator and stay outside public request handling.
 
-To check the drivers against disposable local instances, build first and run the optional Docker fixture suite.
+After the four-driver build, run the optional Docker fixture suite against disposable databases on loopback.
 
 ```sh
-cargo build --locked
 python3 tests/database_fixtures.py
 ```
+
+### Migrating retired connections
+
+Configurations using `tarantool` or `picodata` fail validation. To move a workload, create a new named connection, migrate its schema or key layout and data, then verify transaction behavior and reads before switching the application's default. Changing the driver name alone cannot migrate data or stored procedures. [Decision record](software-provenance.md#aperture-engine-decisions)
 
 ## State guarantees
 
@@ -64,6 +68,6 @@ Keep these guarantees explicit per binding. Applications can retain an existing 
 
 ## First qualification
 
-The integration suite verified the console probe and a native write and read on single-node fixtures for Tarantool 3.7.0, Picodata 26.2.1, Aerospike Community Edition 8.0.0, and Valkey 9.1.2.
+The single-node suite exercised the console probe on all four engines. It committed a parameterized YSQL write and read it back on YugabyteDB 2026.1.3.1-b6. FoundationDB 7.4.8 accepted a transaction and rejected a conflicting transaction that had read the old value. After the server stopped, its live probe exited with an error within the test deadline. Aerospike Community Edition 8.0.0 and Valkey 9.1.2 each passed a native write and read. The fixtures pin their image digests. [Fixture setup](../tests/database_fixtures.py) · [Transaction checks](../tests/database_connections.rs)
 
 Qualify production policies with a tenant-scoped session fixture and an order or bid fixture on independent hosts. Kill a gateway, a database process, and a voting host separately. Partition the prior owner from the required quorum and verify that it can no longer commit mutations. Lose an acknowledgement after commit and retry the same operation through a surviving gateway. Then stop all in-memory replicas and restore from durable recovery data. Publish recovery time, acknowledged state loss, and p95 and p99 latency under the declared load. See [testing and acceptance](testing-and-acceptance.md).

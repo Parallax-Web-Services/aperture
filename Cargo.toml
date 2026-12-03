@@ -5,9 +5,13 @@ edition = "2024"
 rust-version = "1.99"
 publish = false
 
+[features]
+foundationdb = ["dep:foundationdb"]
+
 [dependencies]
 aerospike = { version = "=3.0.0", default-features = false, features = ["async", "rt-tokio", "tls"] }
 bytes = "=1.12.2"
+foundationdb = { git = "https://github.com/foundationdb-rs/foundationdb-rs", rev = "c5076331d5e535d74f9f493bcad62671097532ff", optional = true, default-features = false, features = ["fdb-7_4", "embedded-fdb-include"] }
 h3 = "=0.0.8"
 h3-quinn = "=0.0.10"
 http-body = "=1.1.0"
@@ -21,7 +25,6 @@ rustls = { version = "=0.23.47", default-features = false, features = ["ring", "
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.154"
 sqlx = { version = "=0.9.0", default-features = false, features = ["postgres", "runtime-tokio", "tls-rustls-ring"] }
-tarantool-rs = "=0.0.10"
 thiserror = "=2.0.21"
 tokio = { version = "=1.53.2", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring", "tls12"] }

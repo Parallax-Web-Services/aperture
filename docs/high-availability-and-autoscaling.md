@@ -32,7 +32,7 @@ flowchart TB
     N -. "Versioned membership and endpoints" .-> B
 ```
 
-An HA profile requires ready capacity across independent machine failure domains. Select and test redundant public ingress explicitly. Readiness depends on the requested operation and its required state. For example, an e-commerce catalog can stay available while checkout waits for authoritative inventory or settlement. Include the [in-memory database](in-memory-database.md), external databases, durable files, DNS, and external providers in the end-to-end failure model wherever the workload depends on them.
+An HA profile requires ready capacity across independent machine failure domains. Select and test redundant public ingress explicitly. Readiness depends on the requested operation and its required state. For example, an e-commerce catalog can stay available while checkout waits for authoritative inventory or settlement. Include each database binding, external store, durable file, DNS service, and external provider that the workload depends on in its failure model. [Database connectivity and resilient state](in-memory-database.md)
 
 ## Site policy
 
