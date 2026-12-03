@@ -2,34 +2,56 @@
 
 **Apache → Aperture.**
 
-Aperture is the codename for Parallax's distributed web server, built in Laravel Rust. It is intended to replace Apache and Nginx while preserving supported existing configurations and application behavior.
+Aperture is both **Parallax's distributed web server** and **one Laravel Rust application**. It aims to replace Apache and Nginx while preserving supported configurations and application behavior.
 
-Aperture is built for applications that need to stay online through failures and deployments while keeping latency low. Its target workloads include e-commerce, live auctions, multiplayer games including MMOs, and live video streaming. Native high availability, resilient in-memory database storage, site isolation, autoscaling, HMVC composition, and WebSockets are core requirements. Aperture integrates directly with the Parallax distributed private cloud through Nebula and Nucleus.
+Aperture is built for applications that need to stay online and respond quickly through host failures, deployments, and traffic spikes. Native high availability covers ingress, application instances, and the state each operation needs. The planned in-memory database keeps active data in memory, replicates it across independent hosts, and provides durable recovery for authoritative writes. [High availability design](docs/high-availability-and-autoscaling.md) · [In-memory database](docs/in-memory-database.md)
 
-## Status
+## Target workloads
 
-Aperture runs a raw streaming fixture and a separate Laravel Rust health endpoint on loopback. It serves HTTP/1.1 and HTTP/2 and can enable HTTPS with TLS 1.2 and 1.3 plus HTTP/3 over QUIC. The [M0 streaming spike](docs/m0-streaming.md) records how to run it and which behaviors the tests verified. Site hosting, Apache and Nginx compatibility, distributed availability, and the in-memory database remain future milestones.
+| Workload | What Aperture is designed to support |
+| --- | --- |
+| E-commerce | Keep browsing and carts responsive during failures and recover accepted orders and inventory changes after checkout retries. |
+| Live auctions | Acknowledge bids after commit, preserve ordering per lot, and recover accepted results after reconnect. |
+| Multiplayer games and MMOs | Keep simulation latency low and recover authoritative room, zone, or shard state during failover. |
+| Live video | Provide first-party RTMP and RTMPS ingest and serve HLS playback over HTTPS. |
 
-The approved direction comes from the project discussion. Specific schemas, process boundaries, platform choices and milestone ordering remain engineering proposals unless the decision register says otherwise.
+## Current status
 
-## Product requirements
+The M0 executable runs a streaming upload fixture and a separate Laravel Rust health endpoint on loopback. It serves cleartext HTTP/1.1 and prior-knowledge HTTP/2. With a certificate and key, it serves HTTP/1.1 and HTTP/2 with TLS 1.2 or 1.3, and HTTP/3 over QUIC with TLS 1.3. The tests cover byte-preserving streaming, multiplexing, upload limits, certificate verification, and shutdown. [Transport evidence and limits](docs/m0-streaming.md)
+
+The application supplies [named database connections](docs/in-memory-database.md#configure-named-connections) for Tarantool, Picodata, Aerospike, and Valkey. Site hosting, Apache and Nginx compatibility, multi-host availability and storage qualification, and first-party video remain on the [implementation plan](docs/implementation-plan.md).
+
+## Run locally
+
+On Linux with Rustup and a native C toolchain, start the fixture from the repository root. This example uses cleartext with `APERTURE_TLS_CERT` and `APERTURE_TLS_KEY` unset.
+
+```sh
+APERTURE_STREAM_PORT=18080 APERTURE_ADMIN_PORT=18081 cargo run --locked
+```
+
+In another terminal, send a payload to the streaming fixture and check Laravel's boot status.
+
+```sh
+curl --noproxy '*' --data-binary 'hello Aperture' http://127.0.0.1:18080/_aperture/stream
+curl --noproxy '*' http://127.0.0.1:18081/healthz
+```
+
+The streaming fixture echoes the payload. The health endpoint returns HTTP 200 after Laravel boots. [Enable HTTPS and HTTP/3](docs/m0-streaming.md#enable-https-and-http3) · [Run the integration tests](docs/m0-streaming.md#transport-verification)
+
+## Platform requirements
 
 | Requirement | Meaning |
 | --- | --- |
 | Existing configuration compatibility | Apache 2 and Nginx configurations are migration inputs; compatible behavior is measured against pinned reference versions. |
-| Native high availability | Keep ingress, ready application capacity, and required state available across independent failure domains. Qualify each workload against published recovery and latency targets. |
-| Resilient in-memory database | Serve active state from memory with tenant-scoped replication and an explicit durability and recovery policy for mission-critical writes. |
 | Native sandbox isolation | Every site instance runs within an operating-system-enforced boundary, including static sites and compiled applications. |
 | Effortless autoscaling | Owners declare capacity limits and availability policy; the platform handles placement, warmup, readiness and draining. |
 | Broad application support | Laravel Rust, Laravel Go, Laravel PHP, WordPress, Magento, static sites and additional runtime adapters. |
 | HMVC composition | Applications can invoke logical components locally or across authorized sandboxes and hosts. |
 | Native WebSockets | Long-lived sessions, backpressure, draining and reconnect support are part of the request model. |
-| First-party live video | Broadcasters publish over RTMP or RTMPS, and viewers receive HLS over HTTPS. |
-| Games and bidding | Authoritative rooms, MMO zones or shards, and individual lot auctions preserve state through routing and scaling. |
 | Parallax integration | Nebula supplies distributed connectivity; Nucleus supplies compute membership, workload lifecycle and placement. |
 | Small operational footprint | Ordinary processes and native isolation are the default. Docker and Kubernetes are not deployment prerequisites. |
 
-## Architecture at a glance
+## Planned architecture
 
 ```mermaid
 flowchart TB
@@ -46,9 +68,11 @@ flowchart TB
     RouterA <-->|"Nebula private connectivity"| RouterB
     Nucleus -. "Membership and endpoints" .-> RouterA
     Nucleus -. "Membership and endpoints" .-> RouterB
+    SiteA --> State["Replicated in-memory database"]
+    SiteB --> State
 ```
 
-The diagram shows responsibilities, not a deployed topology. Nucleus node-side execution creates and retires sandboxes. Aperture measures readiness and routes traffic. Neither a management API nor an AI decision sits in the per-request critical path.
+The same Aperture application runs on each gateway host. It keeps administration and raw HTTP streaming on separate listeners. Nucleus creates and retires site sandboxes, and Aperture routes to eligible instances using local readiness observations and cached authorization. Site workloads execute in their own sandboxes and access the database through tenant-scoped bindings.
 
 ## Reading order
 

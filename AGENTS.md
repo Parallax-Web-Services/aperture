@@ -41,4 +41,6 @@ Documentation-only changes need structural and consistency checks; they do not n
 
 ## Scope and operations
 
+After each completed round that changes Aperture, commit and push that round's changes to the current branch's upstream. Follow any explicit request to keep a round local.
+
 Carry out authorized repository work, local builds and isolated tests without repeatedly requesting confirmation. Do not interpret a documentation or code task as authority to repoint live domains, replace running web servers, provision paid capacity or send messages to others. Use the authorization already established in the current task when it covers those actions.

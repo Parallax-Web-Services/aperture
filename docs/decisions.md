@@ -25,6 +25,7 @@ Recorded: 2026-12-03.
 | D13 | Offer live video as a first-party Aperture service | Accept RTMP and RTMPS publishing and serve HLS playback over HTTPS. See [live video](live-video.md). |
 | D14 | Provide resilient in-memory database storage | Keep active state in memory and expose explicit replication, durability, and recovery guarantees through scoped application bindings. See [in-memory database](in-memory-database.md). |
 | D15 | Target mission-critical and latency-sensitive workloads | Use e-commerce, live auctions, multiplayer games including MMOs, and live video as availability and latency qualification profiles. |
+| D16 | Support Tarantool, Picodata, Aerospike, and Valkey through named Laravel Rust connections | Allow applications to choose a default and use each driver's native operations. Qualify durability and failover per binding. |
 
 ## Proposed defaults
 
@@ -52,7 +53,7 @@ Recorded: 2026-12-03.
 | Which module behaviors are emulated first? | Actual application fixture needs and dependency coverage. | M2 |
 | What are the real Nebula/Nucleus interfaces? | Verified repositories, identities and capability negotiation. | M3 |
 | How does public ingress survive host loss? | Reachability and failure tests for the selected environment. | M3 |
-| Which database engine, API, replication, and persistence mechanism? | Tenant isolation, failover under write load, recovery of acknowledged data, and tail latency against the declared topology. | M3 storage qualification |
+| Which replication and persistence profiles qualify for each database driver? | Tenant isolation, failover under write load, recovery of acknowledged data, and tail latency against the declared topology. | M3 storage qualification |
 | Which consistency and trust-expiry policies apply? | Partition, revocation and state-ownership requirements. | M3/M6 |
 | Which persistent store enforces bid order and fencing? | Atomic commit, deduplication and recovery tests. | M6 |
 | What is the sandbox boundary for hostile native code? | Threat model and kernel/microVM tradeoff evidence. | Before exposing untrusted multi-tenant execution. |

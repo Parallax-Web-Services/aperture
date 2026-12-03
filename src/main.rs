@@ -3,7 +3,9 @@ mod transport;
 use std::env::{self, VarError};
 use std::error::Error;
 use std::io;
+use std::process::ExitCode;
 
+use aperture::database::DatabaseManager;
 use http_body::Body as _;
 use http_body_util::Limited;
 use laravel::Application;
@@ -14,6 +16,8 @@ use laravel::axum::http::{StatusCode, header};
 use laravel::axum::response::{IntoResponse, Response};
 use laravel::axum::routing::{get_service, post};
 use laravel::config::Env;
+use laravel::console::{Console, clap};
+use laravel::container::Inject;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::watch;
 use transport::{Listener, TlsConfig};
@@ -22,8 +26,56 @@ const STREAM_PATH: &str = "/_aperture/stream";
 const HEALTH_PATH: &str = "/healthz";
 const MAX_BODY_BYTES: usize = 1024 * 1024;
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn Error>> {
+fn main() -> Result<ExitCode, Box<dyn Error>> {
+    let databases = DatabaseManager::from_env()?;
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_services(move |services| {
+            services.instance(databases);
+        })
+        .with_commands(|commands, _| {
+            commands.add::<DatabasePing>();
+        })
+        .with_routing(|routing, _| {
+            routing.health(HEALTH_PATH);
+        })
+        .try_create()?;
+
+    match env::args_os().nth(1) {
+        Some(command) if command == "db:ping" => Ok(app.run()),
+        Some(_) => Err("Unknown command. Run aperture db:ping --help for database options.".into()),
+        None => {
+            tokio::runtime::Runtime::new()?.block_on(serve(app))?;
+            Ok(ExitCode::SUCCESS)
+        }
+    }
+}
+
+/// Check reachability of a named database connection or the configured default.
+#[derive(clap::Parser)]
+#[command(name = "db:ping")]
+struct DatabasePing {
+    connection: Option<String>,
+}
+
+#[laravel::console::command]
+impl DatabasePing {
+    async fn handle(
+        self,
+        databases: Inject<DatabaseManager>,
+        console: &mut Console,
+    ) -> laravel::Result<()> {
+        let name = match &self.connection {
+            Some(name) => name,
+            None => databases.default_name()?,
+        };
+        let driver = databases.ping(name).await?;
+        console.line(format!("{name} ({driver}) reachable"));
+        Ok(())
+    }
+}
+
+async fn serve(app: Application) -> Result<(), Box<dyn Error>> {
     let stream_port = port("APERTURE_STREAM_PORT")?;
     let admin_port = port("APERTURE_ADMIN_PORT")?;
     let tls = TlsConfig::from_env()?;
@@ -31,7 +83,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let admin_listener = Listener::bind(admin_port, tls.as_ref()).await?;
 
     let stream = Router::new().route(STREAM_PATH, post(stream_fixture));
-    let admin = admin_router().await?;
+    app.boot().await.map_err(|error| {
+        io::Error::other(format!("Laravel administration boot failed: {error}"))
+    })?;
+    let admin = Router::new().route(HEALTH_PATH, get_service(app.into_router().into_service()));
     let mut interrupt = signal(SignalKind::interrupt())?;
     let mut terminate = signal(SignalKind::terminate())?;
     let (stop, shutdown) = watch::channel(());
@@ -68,20 +123,6 @@ fn port(name: &str) -> io::Result<u16> {
             format!("{name} must be valid UTF-8"),
         )),
     }
-}
-
-async fn admin_router() -> Result<Router, Box<dyn Error>> {
-    let app = Application::configure()
-        .replace_env(Env::default())
-        .with_routing(|routing, _| {
-            routing.health(HEALTH_PATH);
-        })
-        .try_create()?;
-    app.boot().await.map_err(|error| {
-        io::Error::other(format!("Laravel administration boot failed: {error}"))
-    })?;
-
-    Ok(Router::new().route(HEALTH_PATH, get_service(app.into_router().into_service())))
 }
 
 async fn stream_fixture(request: Request) -> Response {
