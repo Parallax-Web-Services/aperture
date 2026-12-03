@@ -1,0 +1,99 @@
+# Implementation plan
+
+Status: proposed initial sequence, 2026-12-03. These are work packages and exit criteria, not completed features or time estimates.
+
+## Delivery principle
+
+Build a working replacement in small vertical slices. Preserve the complete product direction while proving individual contracts. A milestone is complete when its observable behavior and failure cases pass, not when the corresponding class or diagram exists.
+
+All site workloads in every slice remain sandboxed. Isolation is not a post-MVP retrofit. The initial compatibility surface can be narrow if its limits are explicit and unsupported active behavior cannot slip through.
+
+## Milestones
+
+| Milestone | Deliverable | Exit evidence |
+| --- | --- | --- |
+| M0: Foundations | Verified repository/toolchain, Laravel Rust feasibility spike, dependency decisions, identity and adapter types | Streaming request path demonstrated; proposed contracts mapped to actual integration code or explicit test doubles. |
+| M1: One host | Static and Laravel PHP fixture sites in separate native sandboxes | Supported config behavior matches reference server; cross-site access and resource interference tests pass. |
+| M2: Compatibility breadth | Apache and Nginx profiles with application fixtures | Directive/context matrix, `.htaccess` update behavior and HTTP/FastCGI differential results published. |
+| M3: Distributed routing | Two independent hosts, Nebula connectivity and Nucleus lifecycle adapter | Host/process/control-path failure scenarios demonstrate the stated availability boundary. |
+| M4: Autoscaling | Per-site capacity controller, warmup, readiness and drain | Load-driven expansion/contraction with capacity caps and no premature routing. |
+| M5: HMVC | Logical component API with local and remote adapters | Context, authorization, cancellation, recursion budgets and ambiguous-write behavior verified. |
+| M6: Realtime authority | Native WebSocket runtime plus game-room and lot-auction fixtures | Drain/reconnect, ordered durable bids, deduplication and fenced failover demonstrated. |
+| M7: Runtime qualification | Laravel Rust/Go/PHP, WordPress, Magento and static release profiles | Application-specific smoke and failure suites pass against pinned versions and declared dependencies. |
+
+Native WebSocket transport is designed during M0 and exercised during M1/M2; M6 adds domain authority and recovery semantics. Runtime adapter exploration can proceed alongside compatibility work. The table expresses release dependencies, not a requirement that one person work serially.
+
+## First assignment: M0 and the M1 harness
+
+### Objective
+
+Establish the smallest executable Aperture project and a reproducible test environment for one static site and one Laravel PHP site. Do not switch live production traffic.
+
+### Work
+
+1. Inspect the repository and existing instructions. Pin the actual Laravel Rust revision, Rust toolchain and required libraries. Record source and licensing information for dependencies.
+2. Demonstrate a raw streaming HTTP service and a separate administration endpoint. Confirm framework defaults cannot mutate proxied bodies or attach application session behavior.
+3. Define stable site/instance identities, a runtime adapter interface and a minimal configuration diagnostic model. Keep the interfaces in-process until a cross-process boundary needs a protocol.
+4. Choose a Linux sandbox backend and demonstrate enforced site identity, filesystem separation and resource limits. Record host feature requirements; reject unsupported hosts.
+5. Construct static and PHP fixtures with immutable code, declared writable paths and isolated runtime processes. PHP-FPM is an acceptable compatibility backend; replacing Apache/Nginx does not require inventing a PHP interpreter.
+6. Implement one declared compatibility profile with listener/site selection, document root, static files, front-controller mapping and PHP forwarding. Select Apache or Nginx first based on the reference fixture, while retaining separate adapter boundaries for both.
+7. Compare responses against a pinned reference server. Include denial rules, missing files, encoded paths, query strings and runtime error handling.
+8. Demonstrate atomic configuration activation and instance readiness/draining. An invalid revision must leave the previous valid revision serving.
+
+### Required output
+
+An executable project, reproducible fixture setup, a capability matrix, evidence for the supported profile, and a short record of unresolved decisions. Documentation must include actual commands only after the repository can execute them.
+
+### First demo
+
+Serve both fixture sites through Aperture. Reload a valid routing change. Attempt an invalid configuration. Attempt to read the other site's private file. Exhaust one site's configured memory or process budget. Replace a worker. Show the response and diagnostic behavior for each action.
+
+Do not label this demonstration distributed HA; it establishes host-level serving, isolation and compatibility foundations.
+
+## Work packages suitable for parallel agents
+
+| Work package | Owns | Depends on |
+| --- | --- | --- |
+| Config frontends | Parsers, source spans, includes and dialect-specific execution policies | Shared config diagnostic/identity types. |
+| Request engine | Streaming, HTTP protocol behavior, upstream adapters and reload/drain | Runtime endpoint contract. |
+| Native isolation | Sandbox creation, privilege boundaries, limits and filesystem access | Site policy and host capability detection. |
+| Runtime profiles | Static, PHP, native binaries and application state declarations | Sandbox and lifecycle contracts. |
+| Nucleus/Nebula integration | Verified API adapters, membership, placement and peer identity | Actual repositories and stable shared contracts. |
+| HMVC | Component registry, request context and dispatch budgets | Authorization and endpoint selection. |
+| Realtime | WebSocket handling, room/lot identity, reconnect and authority fixtures | Lifecycle, durable state and fencing decision. |
+| Conformance harness | Reference environments, differential cases and failure injection | Declared initial compatibility profile. |
+
+Agree shared types before parallel implementations diverge. Assign files or crates explicitly, and integrate one observable slice at a time. This table does not prescribe a microservice per work package.
+
+## Release gates
+
+### Compatibility
+
+Publish exact reference versions, active directives, contexts, modules and fixtures. Test outcome equivalence and source diagnostics. A successful parse is insufficient.
+
+### Isolation
+
+Demonstrate per-site resource and filesystem boundaries, secret scoping and controlled egress. A site that cannot obtain the required sandbox must not start in a weaker mode.
+
+### Availability
+
+Test loss of a worker, whole host, control connectivity and data dependency separately. Specify recovery time and state loss expectations as measured results. Keep public ingress and durable-state dependencies visible.
+
+### Realtime
+
+Demonstrate bounded message buffering, reconnect from a cursor or snapshot, ownership fencing and durable bid deduplication. Accepted bids survive the failure scenarios covered by the release's state-store policy.
+
+## Decisions to resolve before their milestone
+
+| Decision | Needed by |
+| --- | --- |
+| Laravel Rust revision and streaming integration | M0 |
+| Linux isolation backend and supported kernel capabilities | M1 |
+| Exact Apache/Nginx reference versions and regex strategy | M1/M2 |
+| Verified Nucleus and Nebula APIs | M3 |
+| Public ingress failover mechanism | M3 |
+| Metrics windows, minimums, caps and scale-down policy | M4 |
+| HMVC component protocol and SDK boundary | M5 |
+| Durable authority store, fencing and recovery guarantees | M6 |
+
+Keep remaining alternatives in [decisions.md](decisions.md). Use the [acceptance document](testing-and-acceptance.md) for detailed cases.

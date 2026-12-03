@@ -1,0 +1,124 @@
+# Integration contracts
+
+Status: **proposed interfaces**, 2026-12-03. The names and fields below are design sketches, not published APIs or runnable configuration. Map these responsibilities onto verified Nebula and Nucleus interfaces before implementing new endpoints.
+
+## Identity model
+
+| Identity | Purpose | Lifetime |
+| --- | --- | --- |
+| `tenant_id` | Authorization and accounting owner | Stable across deployments. |
+| `site_id` | Website/application identity | Stable across replicas and machines. |
+| `release_id` | Immutable application artifact and runtime configuration | New identity for each release. |
+| `instance_id` | One execution of a release in a sandbox | Changes on replacement; never reused to imply continuity. |
+| `node_id` | Enrolled compute identity | Bound to machine credentials and enrollment. |
+| `component_id` | Logical operation provider within an authorized site/service | Versioned independently from its location. |
+| `authority_key` | Stateful game room or individual lot-auction ownership key | Stable across owner failover. |
+| `ownership_epoch` | Monotonic fencing value for an authority | Changes on valid ownership transfer. |
+
+An address is a locator, not an identity. Reusing an IP or port must never cause a new process to inherit the old process's authorization.
+
+## Nucleus adapter
+
+The adapter needs the following capabilities; these do not prescribe RPC names or transport:
+
+| Capability | Required result |
+| --- | --- |
+| Enroll/identify | Authenticated node identity and capabilities. |
+| List eligible placement | Authorized hosts, capacity, failure domains and supported isolation/runtime features. |
+| Start site instance | Idempotent operation creating an isolated instance of a specific immutable release. |
+| Observe lifecycle | Starting, warming, ready, draining, stopped or failed, with revision and reason. |
+| Publish membership | Authenticated endpoint records with bounded validity. |
+| Drain/stop | Exclude new work, wait within a deadline, then stop according to policy. |
+| Reconcile desired state | Converge replica counts and placement without duplicate start operations. |
+
+The gateway's health observations supplement membership. A published endpoint is not automatically ready. Local pressure, failed dependencies or an expired credential can make it ineligible immediately.
+
+### Endpoint record sketch
+
+```json
+{
+  "schema": "aperture.endpoint.v0-draft",
+  "tenant_id": "tenant-example",
+  "site_id": "site-example",
+  "release_id": "release-example",
+  "instance_id": "instance-example",
+  "node_id": "node-example",
+  "transport": "private-http",
+  "endpoint_ref": "opaque-private-endpoint",
+  "protocols": ["http", "websocket"],
+  "membership_revision": 17,
+  "valid_until": "2026-12-03T18:05:00Z",
+  "lifecycle": "warming"
+}
+```
+
+Validity is verified against authenticated control data and a clock-skew policy. A revision is ordered within its defined scope; unrelated node clocks do not determine authority. Do not distribute secrets inside endpoint lists.
+
+## Nebula adapter
+
+Nebula here is the Parallax connectivity layer. The required contract is authenticated peer reachability, endpoint resolution, connectivity observations and an explicit way to detect identity or trust changes.
+
+Aperture should use an opaque endpoint reference until the transport adapter resolves it. It must validate the peer and authorized site/operation on the receiving side. A private address alone does not authorize cross-site calls. Timeouts and connection failures feed local endpoint eligibility without mutating the authoritative enrollment record.
+
+Discovery must not force all traffic through a central relay. The actual transport and any relay behavior remain an integration decision after inspecting Nebula's implementation.
+
+## Site policy sketch
+
+This sketch illustrates concepts only. Configuration syntax and units must be finalized in code and schema tests.
+
+```yaml
+schema: aperture.site-policy.v0-draft
+identity:
+  tenant_id: tenant-example
+  site_id: site-example
+runtime:
+  profile: laravel-php
+  release_id: release-example
+compatibility:
+  dialect: nginx
+  profile: nginx-web-initial
+isolation:
+  profile: linux-site-v1
+availability:
+  minimum_ready_replicas: 2
+  minimum_failure_domains: 2
+scaling:
+  maximum_replicas: 8
+  capacity_pool: authorized-owned-machines
+state:
+  binding_set: site-example-state
+```
+
+The numeric values are illustrative, not defaults or resource commitments. An infeasible minimum produces a visible unsatisfied policy. It must not be reported as satisfied by two processes on one machine.
+
+## Runtime adapter
+
+Each runtime profile declares artifact preparation, start behavior, readiness, protocol endpoints, writable paths, secret bindings, shutdown/drain behavior and supported execution constraints. Web, queue, scheduler and consumer roles have distinct lifecycle and scaling policies.
+
+Readiness must be specific enough to indicate the application can serve its declared function. Failed readiness cannot trigger an endless restart loop; retries, backoff and failure reporting are bounded.
+
+State bindings reference separately authorized databases, object/file storage, caches and session services. Secret delivery is scoped to the instance. Local artifact caches and runtime caches are keyed to prevent tenant or release confusion.
+
+## Request context
+
+Every dispatch context includes the authenticated tenant/site identity, caller and audience, scoped operation permissions, trace/request identifiers, deployment constraints, remaining deadline and cancellation signal. Stateful operations additionally carry an authority key, validated ownership epoch and operation/idempotency identifier where required.
+
+Across hosts, recompute a local monotonic deadline from an authenticated remaining budget. Do not trust a client's claimed tenant, role, deadline or internal header. Sanitize forwarded identity headers at the public boundary and recreate verified internal context.
+
+## Configuration and status contracts
+
+A compiled revision reports the source dialect, source-file spans, reference server version, active capabilities, unsupported features and content digest. Activation is atomic. A rejected revision leaves the prior valid one available within its existing validity policy.
+
+Status should distinguish desired, admitted, ready, draining and unavailable capacity. Expose reason codes for insufficient authorized capacity, failed sandbox setup, trust expiry, unhealthy dependency and blocked stateful ownership. Owners need to see whether an action is pending or complete.
+
+## Integration acceptance
+
+- Duplicate lifecycle requests produce one instance operation and a stable result.
+- Stale or replayed membership cannot replace a newer valid revision.
+- Credential rotation does not identify a different workload as the same instance.
+- Loss of management permits only policy-authorized continuation, never new authority by assumption.
+- Unsupported node isolation features prevent placement.
+- Cross-site dispatch is rejected without an explicit authorization path.
+- A partitioned former state owner cannot commit writes using an expired or fenced epoch.
+
+See [HMVC and routing](hmvc-and-routing.md), [native isolation](native-isolation.md) and [realtime semantics](realtime-games-and-bidding.md).
