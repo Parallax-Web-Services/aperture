@@ -2,6 +2,8 @@
 
 Status: proposed initial sequence, 2026-12-03. The [M0 streaming spike](m0-streaming.md) records the first implemented work package and its evidence.
 
+The [load-balancing demo](load-balancing.md) now exercises single-host routing, Linux worker filesystem isolation, real Nucleus membership over a Nebula relay, and revocation. The next site-hosting target remains a static and PHP site with production sandbox admission and a reference-server comparison. Independent-host failover is a later qualification.
+
 ## Delivery principle
 
 Build a working replacement in small vertical slices. Preserve the complete product direction while proving individual contracts. A milestone is complete when its observable behavior and failure cases pass, not when the corresponding class or diagram exists.
@@ -54,6 +56,10 @@ Do not label this demonstration distributed HA; it establishes host-level servin
 ## First-party live video
 
 After the native sandbox and private HTTP delivery paths are available, qualify one isolated live channel from RTMP and RTMPS publishing to HLS playback over HTTPS. The [live video plan](live-video.md) defines the fixture, resource limits, and failure cases. This work can proceed independently of the game and bidding authority work after its prerequisites pass.
+
+## Backlog for Parallax Station
+
+Bundle a WSL-style Linux VM and an Aperture server with every Station installation. The server should be able to establish an outbound tunnel through Parallax ZZH. The acceptance target is a fresh Station install that starts its bundled server and serves a request through an authorized tunnel. Station packaging, VM lifecycle, and ZZH forwarding are future integration work.
 
 ## Work packages suitable for parallel agents
 

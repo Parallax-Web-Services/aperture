@@ -1,6 +1,6 @@
 # Integration contracts
 
-Status: **proposed interfaces**, 2026-12-03. The names and fields below are design sketches, not published APIs or runnable configuration. Map these responsibilities onto verified Nebula and Nucleus interfaces before implementing new endpoints.
+The load balancer consumes Nucleus's authenticated loopback `GET /api/v1/fabric` resource map. It verifies the schema, fabric and viewing node IDs, collection time, and membership of each configured serving node. The local demo exercises Parallax Nebula's relay with a real Nucleus heartbeat and separately checks HTTP readiness. The remaining lifecycle contracts and example records below are proposals. [Working integration](load-balancing.md) · [Nucleus map implementation](https://github.com/Parallax-Web-Services/nucleus/blob/3da01eecab8caf2849823f50df1c9ef618ba7197/internal/dashboard/dashboard.go)
 
 ## Identity model
 

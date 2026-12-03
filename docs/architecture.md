@@ -20,7 +20,7 @@ The same identity and policy model covers HTTP requests, WebSocket sessions and 
 | Site sandbox | Application processes, private filesystem view, secrets and resource budget | Exposes only declared endpoints and writable paths. |
 | Application authority | Business validation, state transitions, durable acceptance and domain event ordering | Receives authenticated context, not a guarantee that every retried request is new. |
 
-These are intended integration boundaries. The actual Nebula and Nucleus APIs have not been verified in a repository during this documentation task. [Integration contracts](integration-contracts.md) describe what an adapter must supply.
+The load balancer uses Nucleus's resource map for membership and a separate HTTP probe for each configured service. The local integration demo uses the Parallax Nebula relay for Nucleus heartbeats. Automatic site placement and workload lifecycle integration remain planned. [Working demo](load-balancing.md) · [Integration contracts](integration-contracts.md)
 
 ## Logical architecture
 

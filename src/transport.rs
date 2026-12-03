@@ -3,7 +3,7 @@ mod http3;
 use std::env;
 use std::error::Error;
 use std::io;
-use std::net::Ipv4Addr;
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -101,8 +101,12 @@ struct SecureListener {
 }
 
 impl Listener {
-    pub async fn bind(port: u16, tls: Option<&TlsConfig>) -> Result<Self, Box<dyn Error>> {
-        let tcp = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
+    pub async fn bind(
+        ip: IpAddr,
+        port: u16,
+        tls: Option<&TlsConfig>,
+    ) -> Result<Self, Box<dyn Error>> {
+        let tcp = TcpListener::bind((ip, port)).await?;
         let secure = match tls {
             Some(tls) => {
                 let address = tcp.local_addr()?;

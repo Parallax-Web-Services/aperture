@@ -1,8 +1,10 @@
+mod balancer;
 mod transport;
 
 use std::env::{self, VarError};
 use std::error::Error;
 use std::io;
+use std::net::{IpAddr, Ipv4Addr};
 use std::process::ExitCode;
 
 use aperture::database::DatabaseManager;
@@ -79,17 +81,28 @@ async fn serve(app: Application) -> Result<(), Box<dyn Error>> {
     let stream_port = port("APERTURE_STREAM_PORT")?;
     let admin_port = port("APERTURE_ADMIN_PORT")?;
     let tls = TlsConfig::from_env()?;
-    let stream_listener = Listener::bind(stream_port, tls.as_ref()).await?;
-    let admin_listener = Listener::bind(admin_port, tls.as_ref()).await?;
+    let balancer = balancer::Balancer::from_env().map_err(|error| error.to_string())?;
+    let loopback = IpAddr::V4(Ipv4Addr::LOCALHOST);
+    let stream_ip = match env::var("APERTURE_STREAM_BIND") {
+        Ok(value) => value
+            .parse::<IpAddr>()
+            .map_err(|_| "APERTURE_STREAM_BIND must be an IP address")?,
+        Err(VarError::NotPresent) => loopback,
+        Err(VarError::NotUnicode(_)) => return Err("invalid APERTURE_STREAM_BIND".into()),
+    };
+    let stream_listener = Listener::bind(stream_ip, stream_port, tls.as_ref()).await?;
+    let admin_listener = Listener::bind(loopback, admin_port, tls.as_ref()).await?;
 
     let stream = Router::new().route(STREAM_PATH, post(stream_fixture));
     app.boot().await.map_err(|error| {
         io::Error::other(format!("Laravel administration boot failed: {error}"))
     })?;
     let admin = Router::new().route(HEALTH_PATH, get_service(app.into_router().into_service()));
+    let (stream, admin) = balancer.routes(stream, admin);
     let mut interrupt = signal(SignalKind::interrupt())?;
     let mut terminate = signal(SignalKind::terminate())?;
     let (stop, shutdown) = watch::channel(());
+    balancer.monitor(shutdown.clone());
 
     println!("stream {}", stream_listener.url()?);
     println!("admin {}", admin_listener.url()?);

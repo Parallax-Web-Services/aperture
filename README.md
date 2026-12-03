@@ -17,7 +17,13 @@ Aperture is built for applications that need to stay online and respond quickly 
 
 ## Current status
 
-The M0 executable runs a streaming upload fixture and a separate Laravel Rust health endpoint on loopback. It serves cleartext HTTP/1.1 and prior-knowledge HTTP/2. With a certificate and key, it serves HTTP/1.1 and HTTP/2 with TLS 1.2 or 1.3, and HTTP/3 over QUIC with TLS 1.3. The tests cover byte-preserving streaming, multiplexing, upload limits, certificate verification, and shutdown. [Transport evidence and limits](docs/m0-streaming.md)
+Aperture serves HTTP/1.1, HTTP/2 and HTTP/3 over QUIC. Its data listener streams requests to configured backends or runs a local upload fixture. Its separate loopback administration listener serves Laravel's health endpoint and an Apache-style server status page. [Transport evidence and limits](docs/m0-streaming.md)
+
+### Load balancing and live server status
+
+Choose `round_robin` or `least_connections` in the backend pool configuration. Aperture automatically skips unhealthy, saturated, or unauthorized servers. The administration page at `/server-status` shows the backend serving each active request, recent replies, and per-server traffic. Plain text and JSON views are available.
+
+The local demo pairs real Parallax identities and carries a Nucleus member heartbeat over a Nebula relay. Two isolated HTTP workers answer requests through Aperture. Revoke a member and the balancer removes it from rotation while its HTTP health probe still succeeds. [Run the demo and configure a pool](docs/load-balancing.md)
 
 ### Native database connectivity
 
@@ -90,6 +96,7 @@ The same Aperture application runs on each gateway host. It keeps administration
 | Document | Purpose |
 | --- | --- |
 | [Architecture](docs/architecture.md) | Components, trust boundaries and request paths. |
+| [Load balancing and server status](docs/load-balancing.md) | Selection modes, backend health, fabric membership, and a runnable two-worker demo. |
 | [Configuration compatibility](docs/configuration-compatibility.md) | Apache/Nginx behavior, support profiles and migration evidence. |
 | [Native isolation](docs/native-isolation.md) | Per-site sandbox enforcement and resource boundaries. |
 | [Runtime support](docs/runtime-support.md) | Application adapters, state and background processes. |

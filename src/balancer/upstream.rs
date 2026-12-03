@@ -1,0 +1,172 @@
+use std::error::Error;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::task::{Context, Poll};
+use std::time::Duration;
+
+use bytes::Bytes;
+use http_body::{Body as HttpBody, Frame, SizeHint};
+use hyper::body::Incoming;
+use hyper::client::conn::http1;
+use hyper_util::rt::TokioIo;
+use laravel::axum::body::Body;
+use laravel::axum::http::{HeaderMap, HeaderName, HeaderValue, Request, Response, header};
+use rustls::pki_types::{CertificateDer, ServerName, pem::PemObject};
+use serde::Deserialize;
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::net::TcpStream;
+use tokio::time::timeout;
+use tokio_rustls::TlsConnector;
+
+pub(super) type Failure = Box<dyn Error + Send + Sync>;
+pub(super) const IO_TIMEOUT: Duration = Duration::from_secs(3);
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct BackendTls {
+    server_name: String,
+    ca_file: PathBuf,
+}
+
+pub(super) struct Target {
+    pub address: SocketAddr,
+    authority: HeaderValue,
+    tls: Option<(TlsConnector, ServerName<'static>)>,
+}
+
+impl Target {
+    pub fn new(address: SocketAddr, tls: Option<BackendTls>) -> Result<Self, Failure> {
+        if address.port() == 0 || address.ip().is_unspecified() {
+            return Err("a backend needs a specific address and nonzero port".into());
+        }
+        if tls.is_none() && !address.ip().is_loopback() {
+            return Err("remote backends require certificate-verified TLS".into());
+        }
+        let (authority, tls) = match tls {
+            Some(settings) => {
+                let name = ServerName::try_from(settings.server_name.clone())?;
+                let mut roots = rustls::RootCertStore::empty();
+                for cert in CertificateDer::pem_file_iter(&settings.ca_file)? {
+                    roots.add(cert?)?;
+                }
+                if roots.is_empty() {
+                    return Err("the backend TLS CA file contains no certificates".into());
+                }
+                let config = rustls::ClientConfig::builder_with_provider(Arc::new(
+                    rustls::crypto::ring::default_provider(),
+                ))
+                .with_safe_default_protocol_versions()?
+                .with_root_certificates(roots)
+                .with_no_client_auth();
+                let host = match name {
+                    ServerName::IpAddress(ip) => {
+                        SocketAddr::new(ip.into(), address.port()).to_string()
+                    }
+                    _ => format!("{}:{}", settings.server_name, address.port()),
+                };
+                (host, Some((TlsConnector::from(Arc::new(config)), name)))
+            }
+            None => (address.to_string(), None),
+        };
+        Ok(Self {
+            address,
+            authority: authority.parse()?,
+            tls,
+        })
+    }
+
+    pub async fn send(
+        &self,
+        mut request: Request<Body>,
+    ) -> Result<Response<UpstreamBody>, Failure> {
+        request
+            .headers_mut()
+            .insert(header::HOST, self.authority.clone());
+        timeout(IO_TIMEOUT, async {
+            let socket = TcpStream::connect(self.address).await?;
+            socket.set_nodelay(true)?;
+            match &self.tls {
+                Some((tls, name)) => send(tls.connect(name.clone(), socket).await?, request).await,
+                None => send(socket, request).await,
+            }
+        })
+        .await?
+    }
+}
+
+async fn send(
+    io: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    req: Request<Body>,
+) -> Result<Response<UpstreamBody>, Failure> {
+    let (mut sender, connection) = http1::Builder::new()
+        .max_buf_size(32 * 1024)
+        .handshake(TokioIo::new(io))
+        .await?;
+    // One request per connection. Never replay a request on a new connection.
+    let connection = ConnectionTask(tokio::spawn(async move {
+        let _ = timeout(Duration::from_secs(15), connection).await;
+    }));
+    Ok(sender.send_request(req).await?.map(|body| UpstreamBody {
+        body,
+        _connection: connection,
+    }))
+}
+
+// Dropping a cancelled dispatch or a partially consumed response also closes its socket.
+struct ConnectionTask(tokio::task::JoinHandle<()>);
+impl Drop for ConnectionTask {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+pub(super) struct UpstreamBody {
+    body: Incoming,
+    _connection: ConnectionTask,
+}
+impl HttpBody for UpstreamBody {
+    type Data = Bytes;
+    type Error = hyper::Error;
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, hyper::Error>>> {
+        Pin::new(&mut self.body).poll_frame(cx)
+    }
+    fn size_hint(&self) -> SizeHint {
+        self.body.size_hint()
+    }
+    fn is_end_stream(&self) -> bool {
+        self.body.is_end_stream()
+    }
+}
+pub(super) fn end_to_end(headers: &mut HeaderMap) -> Result<(), ()> {
+    let mut nominated = Vec::new();
+    for value in headers.get_all(header::CONNECTION) {
+        for token in value.to_str().map_err(|_| ())?.split(',') {
+            let token = token.trim();
+            if !token.is_empty() {
+                nominated.push(HeaderName::from_bytes(token.as_bytes()).map_err(|_| ())?);
+            }
+        }
+    }
+    for name in nominated {
+        headers.remove(name);
+    }
+    for name in [
+        "connection",
+        "keep-alive",
+        "proxy-authenticate",
+        "proxy-authorization",
+        "proxy-connection",
+        "te",
+        "trailer",
+        "transfer-encoding",
+        "upgrade",
+    ] {
+        headers.remove(name);
+    }
+    Ok(())
+}

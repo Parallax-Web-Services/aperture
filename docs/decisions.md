@@ -27,6 +27,7 @@ Recorded: 2026-12-03.
 | D15 | Target mission-critical and latency-sensitive workloads | Use e-commerce, live auctions, multiplayer games including MMOs, and live video as availability and latency qualification profiles. |
 | D16 | Support Valkey, YugabyteDB, FoundationDB, and Aerospike through named Laravel Rust connections | Select caching and coordination, SQL, transactional key-value, or NoSQL record storage by workload. Qualify durability and failover per binding. |
 | D17 | Apply the Parallax software provenance policy to Aperture | Review corporate control, governance, sponsors, transitive dependencies, and release infrastructure as part of component selection. [Policy and decision record](software-provenance.md) |
+| D18 | Provide autonomous load balancing with operator-selectable modes and live server status | Round robin and least connections select backends from current readiness, capacity, and optional Nucleus membership. The administration listener shows which server actually answered each dispatch. [Demo and evidence](load-balancing.md) |
 
 ## Proposed defaults
 
@@ -52,7 +53,7 @@ Recorded: 2026-12-03.
 | Apache 2.4 and Nginx reference versions? | Representative configs and supported deployment targets. | M1/M2 |
 | How are regex dialects preserved safely? | Compatibility fixtures, execution limits and engine tradeoffs. | M2 |
 | Which module behaviors are emulated first? | Actual application fixture needs and dependency coverage. | M2 |
-| What are the real Nebula/Nucleus interfaces? | Verified repositories, identities and capability negotiation. | M3 |
+| How will workload lifecycle and endpoint identity be bound to enrolled compute? | The Nucleus membership map and Nebula fabric relay are verified. Workload-specific endpoint attestation and placement APIs still need evidence. | M3 |
 | How does public ingress survive host loss? | Reachability and failure tests for the selected environment. | M3 |
 | Which replication and persistence profiles qualify for each database driver? | Tenant isolation, failover under write load, recovery of acknowledged data, and tail latency against the declared topology. | M3 storage qualification |
 | Which consistency and trust-expiry policies apply? | Partition, revocation and state-ownership requirements. | M3/M6 |

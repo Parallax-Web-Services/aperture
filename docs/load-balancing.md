@@ -1,0 +1,63 @@
+# Load balancing and server status
+
+Aperture streams incoming HTTP/1.1, HTTP/2, and HTTP/3 requests to an operator-defined pool. The data listener defaults to loopback. Set `APERTURE_STREAM_BIND` to an IP address and `APERTURE_STREAM_PORT` to the chosen port to use another ingress interface. The administration listener always binds IPv4 loopback. [HTTPS and QUIC setup](m0-streaming.md#enable-https-and-http3)
+
+## Run the fabric demo
+
+On a Linux or WSL2 machine with unprivileged user namespaces, install Bubblewrap and use Go 1.23 or newer with the pinned Rust toolchain. The runner also recognizes Nucleus's workspace-local Go toolchain. Place the Parallax Nucleus and Nebula checkouts beside Aperture, or set `NUCLEUS_SOURCE` and `NEBULA_SOURCE` to their directories. The runner verifies both source revisions before building. [Nucleus revision](https://github.com/Parallax-Web-Services/nucleus/tree/3da01eecab8caf2849823f50df1c9ef618ba7197) · [Nebula revision](https://github.com/Parallax-Web-Services/nebula/tree/b5fccdec54e949bbac3407c9a1361aa42f51ee7c)
+
+```sh
+cargo build --locked
+python3 demo/run.py
+```
+
+The automated demo creates fresh identities in a temporary directory, pairs them with the real Nucleus and Nebula CLIs, and starts a local Nebula WSS relay. A temporary issuer supplies capabilities valid only on that relay. The beta member sends real inventory heartbeats through inner fabric mTLS to the Nucleus coordinator. A separate Nucleus observer reads the same coordinator through the local fabric interface. Aperture polls that observer's authenticated resource map. Application HTTP flows from Aperture to the configured origin addresses. The current Nebula relay carries the fixed `nucleus-fabric` service. [Relay contract](https://github.com/Parallax-Web-Services/nebula/blob/b5fccdec54e949bbac3407c9a1361aa42f51ee7c/docs/NEBULA.md) · [Demo source](../demo/run.py)
+
+| Action | Observable result |
+| --- | --- |
+| Send four requests in round-robin mode | The responses identify alpha, beta, alpha, beta. The backend reply counters advance. |
+| Hold one response open in least-connections mode | The active row names its origin, and the next three requests go to the other server. |
+| Revoke beta with the Nebula CLI | Its HTTP probe still succeeds, membership becomes absent, and all five subsequent requests go to alpha. |
+| Stop alpha | Aperture returns HTTP 503 once the probe marks it down. |
+
+To keep the demonstration running with traffic, choose a duration in seconds. Open the **Server status** URL printed by the runner. The **Load balancer** URL returns the name of the worker that actually answered. Ctrl-C closes the demo and removes the temporary identities and processes.
+
+```sh
+python3 demo/run.py --mode least_connections --serve 600
+```
+
+Both synthetic responders run with separate user, mount, PID, IPC, network, and UTS namespaces. Each receives an already-bound loopback listener, a read-only release, one writable scratch directory, and a 64-descriptor limit. Each worker checks that the other worker's release is inaccessible. This provides one-host filesystem evidence. Production site admission, distinct host identities, aggregate cgroup limits, paid hosted enrollment, and independent-machine failover remain open.
+
+## Configure a pool
+
+Point `APERTURE_BALANCER_CONFIG` at an operator-managed JSON file and restart Aperture. Each backend implements its selected health path with a 2xx response when ready. This example uses two local HTTP origins.
+
+```json
+{
+  "mode": "least_connections",
+  "max_in_flight_per_backend": 8,
+  "backends": [
+    {"name": "alpha", "address": "127.0.0.1:9011", "health_path": "/healthz"},
+    {"name": "beta", "address": "127.0.0.1:9012", "health_path": "/healthz"}
+  ]
+}
+```
+
+- `round_robin` rotates through eligible backends. `least_connections` selects the fewest in-flight requests and rotates ties. Each request holds its slot until its response body finishes or is dropped.
+- Remote endpoints require a `tls` object with `server_name` and `ca_file`. Aperture connects to the configured socket address and verifies the certificate against that name and CA. Plain HTTP is available on loopback. Upstream connections use HTTP/1.1.
+- An optional `nucleus` object sets `map_address` to the local resource map socket address, `token_env` to the variable holding its bearer token, and `fabric_id` and `viewer_node_id` to the expected full identities. Add the enrolled `node_id` to every backend in that pool. The operator supplies the service-address mapping. The resource map supplies membership and heartbeat state. The two inputs authorize routing only in combination with a passing application probe.
+- Health and membership refresh in the background. Selection reads local state. Fresh HTTP probes last six seconds. A fabric view expires six seconds after collection and its online receipt is capped at ten seconds. Repeating a view cannot extend its validity. Revocation, invalid identity, and authorization denial remove eligibility on observation. An unreachable map can use the last accepted view until expiry.
+- A pool supports up to 32 backends with 1–64 concurrent application requests per backend. Exhausted or unavailable capacity returns 503. A failed upstream exchange returns 502 unless the request exceeded its body limit. Aperture makes one upstream attempt per request. An interrupted write can have committed.
+- The current profile limits request bodies to 1 MiB, upstream connection and response-header acquisition to three seconds, and connection lifetime to 15 seconds. It preserves the request path, query, and body bytes, removes hop-by-hop headers, sets the backend Host, and discards untrusted forwarding headers. CONNECT, protocol upgrades, general WebSocket forwarding, and Apache configuration parsing remain outside this profile.
+
+## Read server status
+
+Open `/server-status` on the administration port using a loopback hostname. The HTML page refreshes every three seconds. Use `/server-status?auto` for plain text or `/server-status?format=json` for a structured snapshot. The health route remains `/healthz`. [Apache mod_status reference](https://httpd.apache.org/docs/2.4/mod/mod_status.html)
+
+Gateway totals cover requests on the data listener, including locally served requests. Each origin row shows node identity, routing eligibility, membership, HTTP readiness, concurrency, response counts, and the last HTTP reply. **Answered** counts received backend response headers, including application errors. **Completed** counts fully consumed responses. **Failed** counts failed exchanges and **Interrupted** counts dropped work. Body byte totals measure payload polled for delivery at the gateway. Active and recent dispatch rows include the method, path, backend, protocol, status, and elapsed time. The most recent 32 dispatches are retained. Query strings, headers, and bodies are omitted from these rows.
+
+With the Python HTTP test dependencies installed, run the additional integration checks from the repository root. [Test environment](m0-streaming.md#transport-verification)
+
+```sh
+python3 tests/load_balancer.py -v
+```

@@ -24,7 +24,7 @@ curl --noproxy '*' --data-binary 'name=++%20&_method=DELETE' http://127.0.0.1:18
 curl --noproxy '*' http://127.0.0.1:18081/healthz
 ```
 
-Each listener binds IPv4 loopback. An unset port or a port of `0` selects an ephemeral port. Startup prints both addresses after Laravel boots. Cleartext listeners accept HTTP/1.1 and HTTP/2 with prior knowledge. Use an HTTP/2-enabled curl with `--http2-prior-knowledge` for a cleartext HTTP/2 request.
+Both listeners default to IPv4 loopback. Set `APERTURE_STREAM_BIND` to change the data listener's IP address. Administration stays on loopback. An unset port or a port of `0` selects an ephemeral port. Startup prints both addresses after Laravel boots. Cleartext listeners accept HTTP/1.1 and HTTP/2 with prior knowledge. Use an HTTP/2-enabled curl with `--http2-prior-knowledge` for a cleartext HTTP/2 request.
 
 ## Enable HTTPS and HTTP/3
 

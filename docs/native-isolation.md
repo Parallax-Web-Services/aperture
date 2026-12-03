@@ -4,6 +4,8 @@ Status: accepted product requirement; implementation mechanisms below are propos
 
 Date: 2026-12-03
 
+The [load-balancing demo](load-balancing.md#run-the-fabric-demo) exercises two synthetic HTTP workers in separate Linux namespaces. Each worker checks its own read-only release, writable scratch, and sibling-file exclusion. The production admission and resource controls below remain design requirements.
+
 ## Purpose
 
 Every site instance runs inside an operating-system-enforced sandbox. This includes static sites, Laravel Rust and Go executables, PHP applications, WordPress, Magento, background workers, and application-owned WebSocket handlers. Scaling a site creates another isolated instance with the same policy.
