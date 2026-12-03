@@ -1,0 +1,106 @@
+# Register a virtual host
+
+Aperture can park an exact DNS hostname or route it to the eligible backends of one named site. A registration takes effect on the next request and survives a gateway restart. The Rust command, ZhQL adapter and MCP tools all use the same registration operation.
+
+## Try a parked host
+
+From the repository root, start a disposable gateway on loopback.
+
+```sh
+cargo build --locked
+export APERTURE_BIN="$PWD/target/debug/aperture"
+export APERTURE_VHOST_DIR="$(mktemp -d)"
+"$APERTURE_BIN" vhost:add shop.example.test
+APERTURE_STREAM_PORT=18080 "$APERTURE_BIN"
+```
+
+In a second terminal, send the hostname directly to the listener.
+
+```sh
+curl --noproxy '*' --resolve shop.example.test:18080:127.0.0.1 http://shop.example.test:18080/
+```
+
+The response is `Aperture vhost shop.example.test is parked.` The registration result includes the canonical hostname, site, Certbot webroot and a `created` flag. Repeating the same binding returns `created: false`. A conflicting binding fails and leaves the original active. Hostnames are ASCII DNS names, compared case-insensitively with one optional trailing dot.
+
+For a persistent installation, set `APERTURE_VHOST_DIR` to a dedicated absolute directory on a local Linux filesystem supporting atomic no-replace rename. Give the operator write access, the gateway read and search access, and Certbot write access to its webroots. Keep these paths outside tenant filesystems. The administration listener exposes no vhost mutation endpoint.
+
+## Route to a site
+
+Add a `site` field to each backend belonging to that site in the [balancer configuration](load-balancing.md). For example, this pool points to an existing HTTP worker on loopback.
+
+```json
+{
+  "mode": "round_robin",
+  "backends": [
+    {"name": "shop-1", "site": "shop", "address": "127.0.0.1:19001"}
+  ]
+}
+```
+
+Point `APERTURE_BALANCER_CONFIG` at this file in both the gateway and operator environments. Register a new hostname for the site.
+
+```sh
+"$APERTURE_BIN" vhost:add store.example.test --site shop
+```
+
+Registration checks that the site is declared. Runtime selection checks health, capacity and the configured membership policy on each request. Backends tagged with a site are exclusive to that site's hostnames. If every eligible backend for the site is unavailable, Aperture returns HTTP 503. Untagged backends continue serving the default pool. Provisioning site workers and their sandboxes is a separate lifecycle operation.
+
+## ZhQL and MCP
+
+Install the operator dependencies in a Python virtual environment. The ZhQL source pin requires read access to the Parallax repository. The tested Python version is 3.13.
+
+```sh
+python3 -m venv /tmp/aperture-operator
+/tmp/aperture-operator/bin/python -m pip install -r tools/requirements-vhosts.txt
+/tmp/aperture-operator/bin/python tools/vhosts.py zhql 'add vhost hello.example.test'
+/tmp/aperture-operator/bin/python tools/vhosts.py zhql 'add vhost store.example.test for site shop, with certbot'
+```
+
+The second ZhQL example requests issuance using the Certbot configuration below. The `.test` names work with a local CA such as Pebble. For public issuance, substitute a domain you control. The phrasebook uses Parallax's ZhQL 0.3 parser and validates the entire request before registration. Unsupported clauses produce an error.
+
+Configure an MCP client to launch the adapter over stdio. Substitute your checkout, executable, registry and pool paths.
+
+```json
+{
+  "mcpServers": {
+    "aperture": {
+      "command": "/tmp/aperture-operator/bin/python",
+      "args": ["/absolute/path/to/aperture/tools/vhosts.py", "mcp"],
+      "env": {
+        "APERTURE_BIN": "/absolute/path/to/aperture/target/debug/aperture",
+        "APERTURE_VHOST_DIR": "/absolute/path/to/vhosts",
+        "APERTURE_BALANCER_CONFIG": "/absolute/path/to/pool.json"
+      }
+    }
+  }
+}
+```
+
+The client discovers `add_vhost(hostname, site?, certbot?)` and `apply_zhql(request)`. Certificate issuance defaults to off. `certbot_succeeded` means Certbot obtained or retained the certificate. A failed issuance reports the hostname already registered. A timeout leaves the issuance outcome open. Check the lineage before repeating the request.
+
+## Certbot issuance and renewal
+
+Configure the gateway with `APERTURE_CERTBOT_LIVE_DIR` pointing to Certbot's existing `live` directory, which can start empty. Give the gateway read access to the registered hosts' chains, private keys and the archive files referenced by Certbot's symlinks. The data listener then serves HTTPS. A separate cleartext listener on `APERTURE_ACME_PORT` serves HTTP-01 challenges. Both use `APERTURE_STREAM_BIND`, which defaults to loopback. For public issuance, DNS and ingress must deliver requests for the hostname on TCP port 80 to the challenge listener. [Let's Encrypt HTTP-01](https://letsencrypt.org/docs/challenge-types/#http-01-challenge)
+
+Install Certbot on the operator's PATH and configure its ACME account. To select a particular Certbot INI file, set `APERTURE_CERTBOT_CONFIG` in the operator or MCP environment. With `certbot: true` or `with certbot`, the adapter runs the equivalent of the following command using separate arguments.
+
+```sh
+certbot certonly --non-interactive --keep-until-expiring --webroot \
+  --webroot-path "$APERTURE_VHOST_DIR/store.example.test" \
+  --cert-name store.example.test -d store.example.test
+```
+
+Configure Certbot's deploy hook to send `SIGHUP` to the running Aperture service after issuance or renewal. For a foreground instance with a known PID, `kill -HUP "$aperture_pid"` triggers the same reload. Use the service supervisor to address a persistent instance. Run Certbot's ordinary renewal timer or `certbot renew`. [Certbot webroot](https://eff-certbot.readthedocs.io/en/stable/using.html#webroot) · [Renewal hooks](https://eff-certbot.readthedocs.io/en/stable/using.html#renewing-certificates)
+
+Aperture matches SNI to `live/<hostname>/fullchain.pem` and `privkey.pem`. TCP TLS and QUIC share the certificate snapshot. Reload validates the registered lineages and swaps the snapshot atomically. A bad key pair or a certificate for the wrong hostname leaves the serving snapshot intact. The existing `APERTURE_TLS_CERT` and `APERTURE_TLS_KEY` pair can supply a default certificate and secure the administration listener. Without that pair, administration uses cleartext loopback and unknown SNI has no fallback certificate.
+
+## Verification
+
+Run these commands after building the binary and installing the operator dependencies. The second suite also needs `certbot`, `pebble` and `pebble-challtestsrv` on PATH.
+
+```sh
+/tmp/aperture-operator/bin/python tests/vhosts.py -v
+PATH="/tmp/aperture-operator/bin:$PATH" /tmp/aperture-operator/bin/python tests/certbot_webroot.py -v
+```
+
+The first suite covers MCP discovery and calls, concurrent registration, persistence, site routing, challenge isolation and SNI reload. The second issues and renews through a disposable Pebble CA, verifies the HTTPS response against its root, and checks that a new handshake sees the renewed serial. This profile covers exact names on a single gateway. Wildcard certificates, DNS-01, Apache/Nginx vhost import and cross-node distribution remain outside the tested profile.

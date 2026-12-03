@@ -2,6 +2,9 @@
 
 Aperture streams incoming HTTP/1.1, HTTP/2, and HTTP/3 requests to an operator-defined pool. The data listener defaults to loopback. Set `APERTURE_STREAM_BIND` to an IP address and `APERTURE_STREAM_PORT` to the chosen port to use another ingress interface. The administration listener always binds IPv4 loopback. [HTTPS and QUIC setup](m0-streaming.md#enable-https-and-http3)
 
+
+Backends may carry a `site` field to limit eligibility to hostnames registered for that site. Untagged backends serve requests to the default pool. [Configure a site and register its virtual host](virtual-hosts.md#route-to-a-site)
+
 ## Run the fabric demo
 
 On a Linux or WSL2 machine with unprivileged user namespaces, install Bubblewrap and use Go 1.23 or newer with the pinned Rust toolchain. The runner also recognizes Nucleus's workspace-local Go toolchain. Place the Parallax Nucleus and Nebula checkouts beside Aperture, or set `NUCLEUS_SOURCE` and `NEBULA_SOURCE` to their directories. The runner verifies both source revisions before building. [Nucleus revision](https://github.com/Parallax-Web-Services/nucleus/tree/3da01eecab8caf2849823f50df1c9ef618ba7197) · [Nebula revision](https://github.com/Parallax-Web-Services/nebula/tree/b5fccdec54e949bbac3407c9a1361aa42f51ee7c)

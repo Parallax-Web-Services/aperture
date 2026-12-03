@@ -58,6 +58,7 @@ fn default_limit() -> usize {
 #[serde(deny_unknown_fields)]
 struct BackendConfig {
     name: String,
+    site: Option<String>,
     address: SocketAddr,
     tls: Option<upstream::BackendTls>,
     #[serde(default = "health_path")]
@@ -70,6 +71,7 @@ fn health_path() -> String {
 
 struct Backend {
     name: String,
+    site: Option<String>,
     target: Target,
     probe: Uri,
     node: Option<String>,
@@ -162,6 +164,12 @@ impl Balancer {
         let mut addresses = HashSet::new();
         let mut backends = Vec::new();
         for entry in config.backends {
+            if let Some(site) = &entry.site
+                && (!crate::vhost::valid_site(site)
+                    || std::env::var_os("APERTURE_VHOST_DIR").is_none())
+            {
+                return Err("a site backend needs a valid site ID and APERTURE_VHOST_DIR".into());
+            }
             if entry.name.is_empty()
                 || entry.name.len() > 64
                 || !entry
@@ -191,6 +199,7 @@ impl Balancer {
             }
             backends.push(Backend {
                 name: entry.name,
+                site: entry.site,
                 target: Target::new(entry.address, entry.tls)?,
                 probe,
                 node: entry.node_id,
@@ -222,7 +231,18 @@ impl Balancer {
         self.traffic.lock().expect("balancer state")
     }
 
-    pub fn routes(self: &Arc<Self>, stream: Router, admin: Router) -> (Router, Router) {
+    pub fn has_site(&self, site: &str) -> bool {
+        self.backends
+            .iter()
+            .any(|backend| backend.site.as_deref() == Some(site))
+    }
+
+    pub fn routes(
+        self: &Arc<Self>,
+        stream: Router,
+        admin: Router,
+        registry: Option<&crate::vhost::Vhosts>,
+    ) -> (Router, Router) {
         let stream = if self.backends.is_empty() {
             stream
         } else {
@@ -238,6 +258,10 @@ impl Balancer {
                 .route("/server-status", get(status::page))
                 .with_state(self.clone()),
         );
+        let stream = match registry {
+            Some(hosts) => hosts.mount(stream, Some(self.clone())),
+            None => stream,
+        };
         let stream = stream.layer(laravel::axum::middleware::from_fn_with_state(
             self.clone(),
             status::count_request,
@@ -333,13 +357,14 @@ impl Balancer {
         }
     }
 
-    fn reserve(self: &Arc<Self>, request: &Request) -> Option<Dispatch> {
+    fn reserve(self: &Arc<Self>, request: &Request, site: Option<&str>) -> Option<Dispatch> {
         let mut state = self.lock();
         state.requests += 1;
         let now = Instant::now();
         let len = self.backends.len();
         let mut eligible = (0..len)
             .map(|o| (state.next + o) % len)
+            .filter(|&i| self.backends[i].site.as_deref() == site)
             .filter(|&i| self.routing(&state, i, now) == "available");
         let selected = match self.mode {
             Mode::RoundRobin => eligible.next(),
@@ -406,6 +431,14 @@ impl Drop for Dispatch {
 }
 
 async fn proxy(State(pool): State<Arc<Balancer>>, request: Request) -> Response {
+    proxy_request(pool, request, None).await
+}
+
+pub(super) async fn proxy_request(
+    pool: Arc<Balancer>,
+    request: Request,
+    site: Option<&str>,
+) -> Response {
     if request.method() == Method::CONNECT || request.headers().contains_key(header::UPGRADE) {
         return StatusCode::NOT_IMPLEMENTED.into_response();
     }
@@ -420,7 +453,7 @@ async fn proxy(State(pool): State<Arc<Balancer>>, request: Request) -> Response 
     {
         return StatusCode::PAYLOAD_TOO_LARGE.into_response();
     }
-    let Some(mut dispatch) = pool.reserve(&request) else {
+    let Some(mut dispatch) = pool.reserve(&request, site) else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
     let (mut parts, body) = request.into_parts();

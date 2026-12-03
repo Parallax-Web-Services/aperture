@@ -4,6 +4,7 @@ use std::env;
 use std::error::Error;
 use std::io;
 use std::net::IpAddr;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -16,6 +17,8 @@ use laravel::axum::middleware;
 use laravel::axum::response::Response;
 use quinn::crypto::rustls::QuicServerConfig;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
+use rustls::server::ResolvesServerCert;
+use rustls::sign::CertifiedKey;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
@@ -37,28 +40,42 @@ pub struct TlsConfig {
     quic: quinn::ServerConfig,
 }
 
-impl TlsConfig {
-    pub fn from_env() -> Result<Option<Self>, Box<dyn Error>> {
-        let (cert, key) = match (
-            env::var_os("APERTURE_TLS_CERT"),
-            env::var_os("APERTURE_TLS_KEY"),
-        ) {
-            (None, None) => return Ok(None),
-            (Some(cert), Some(key)) => (cert, key),
-            _ => return Err("APERTURE_TLS_CERT and APERTURE_TLS_KEY must be set together".into()),
-        };
+#[derive(Clone)]
+pub struct TlsServerName(pub Option<String>);
 
-        let certificates = CertificateDer::pem_file_iter(cert)
-            .and_then(Iterator::collect)
-            .map_err(|error| format!("APERTURE_TLS_CERT: {error}"))?;
-        let key = PrivateKeyDer::from_pem_file(key)
-            .map_err(|error| format!("APERTURE_TLS_KEY: {error}"))?;
+pub fn configured_key() -> Result<Option<Arc<CertifiedKey>>, Box<dyn Error>> {
+    let (cert, key) = match (
+        env::var_os("APERTURE_TLS_CERT"),
+        env::var_os("APERTURE_TLS_KEY"),
+    ) {
+        (None, None) => return Ok(None),
+        (Some(cert), Some(key)) => (cert, key),
+        _ => return Err("APERTURE_TLS_CERT and APERTURE_TLS_KEY must be set together".into()),
+    };
+
+    Ok(Some(Arc::new(load_key(Path::new(&cert), Path::new(&key))?)))
+}
+
+pub fn load_key(cert: &Path, key: &Path) -> io::Result<CertifiedKey> {
+    let certificates = CertificateDer::pem_file_iter(cert)
+        .and_then(Iterator::collect)
+        .map_err(|error| {
+            io::Error::other(format!("TLS certificate {}: {error}", cert.display()))
+        })?;
+    let key = PrivateKeyDer::from_pem_file(key)
+        .map_err(|error| io::Error::other(format!("TLS private key {}: {error}", key.display())))?;
+    CertifiedKey::from_der(certificates, key, &rustls::crypto::ring::default_provider()).map_err(
+        |error| io::Error::other(format!("Invalid TLS certificate or private key: {error}")),
+    )
+}
+
+impl TlsConfig {
+    pub fn with_resolver(resolver: Arc<dyn ResolvesServerCert>) -> Result<Self, Box<dyn Error>> {
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let mut tcp = rustls::ServerConfig::builder_with_provider(provider.clone())
             .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])?
             .with_no_client_auth()
-            .with_single_cert(certificates, key)
-            .map_err(|error| format!("Invalid TLS certificate or private key: {error}"))?;
+            .with_cert_resolver(resolver);
         tcp.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
 
         let mut quic_tls = rustls::ServerConfig::builder_with_provider(provider)
@@ -82,10 +99,10 @@ impl TlsConfig {
             .incoming_buffer_size(u64::from(STREAM_WINDOW))
             .incoming_buffer_size_total(u64::from(CONNECTION_WINDOW));
 
-        Ok(Some(Self {
+        Ok(Self {
             tcp: TlsAcceptor::from(Arc::new(tcp)),
             quic,
-        }))
+        })
     }
 }
 
@@ -222,7 +239,14 @@ async fn serve_tcp(
             } else {
                 http.http1_only()
             };
-            drive_tcp(http, socket, router, shutdown).await;
+            let name = TlsServerName(socket.get_ref().1.server_name().map(str::to_owned));
+            drive_tcp(
+                http,
+                socket,
+                router.layer(laravel::axum::Extension(name)),
+                shutdown,
+            )
+            .await;
         }
         None => drive_tcp(http, socket, router, shutdown).await,
     }

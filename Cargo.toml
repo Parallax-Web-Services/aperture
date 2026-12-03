@@ -21,11 +21,13 @@ hyper-util = { version = "=0.1.21", features = ["server-auto", "service", "tokio
 laravel-rust = { version = "=0.1.5", default-features = false }
 quinn = { version = "=0.11.12", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
 redis = { version = "=1.7.0", default-features = false, features = ["connection-manager", "tokio-rustls-comp"] }
+rustix = { version = "=1.1.6", features = ["fs"] }
 rustls = { version = "=0.23.47", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.154"
 sqlx = { version = "=0.9.0", default-features = false, features = ["postgres", "runtime-tokio", "tls-rustls-ring"] }
 thiserror = "=2.0.21"
+tempfile = "=3.27.0"
 tokio = { version = "=1.53.2", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring", "tls12"] }
 tower = { version = "=0.5.3", features = ["util"] }

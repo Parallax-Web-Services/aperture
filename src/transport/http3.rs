@@ -36,6 +36,11 @@ pub(super) async fn serve(
         _ = shutdown.changed() => return Ok(()),
     };
 
+    let name = quic
+        .handshake_data()
+        .and_then(|data| data.downcast::<quinn::crypto::rustls::HandshakeData>().ok())
+        .and_then(|data| data.server_name);
+    let router = router.layer(laravel::axum::Extension(super::TlsServerName(name)));
     let mut requests = JoinSet::new();
     let mut draining = false;
     loop {

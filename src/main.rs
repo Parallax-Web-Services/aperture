@@ -1,11 +1,14 @@
 mod balancer;
+mod certbot;
 mod transport;
+mod vhost;
 
 use std::env::{self, VarError};
 use std::error::Error;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr};
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use aperture::database::DatabaseManager;
 use http_body::Body as _;
@@ -23,6 +26,7 @@ use laravel::container::Inject;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::watch;
 use transport::{Listener, TlsConfig};
+use vhost::Vhosts;
 
 const STREAM_PATH: &str = "/_aperture/stream";
 const HEALTH_PATH: &str = "/healthz";
@@ -37,6 +41,7 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
         })
         .with_commands(|commands, _| {
             commands.add::<DatabasePing>();
+            commands.add::<VhostAdd>();
         })
         .with_routing(|routing, _| {
             routing.health(HEALTH_PATH);
@@ -44,12 +49,42 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
         .try_create()?;
 
     match env::args_os().nth(1) {
-        Some(command) if command == "db:ping" => Ok(app.run()),
-        Some(_) => Err("Unknown command. Run aperture db:ping --help for database options.".into()),
+        Some(command) if command == "db:ping" || command == "vhost:add" => Ok(app.run()),
+        Some(_) => Err("Unknown command. Available commands are db:ping and vhost:add.".into()),
         None => {
             tokio::runtime::Runtime::new()?.block_on(serve(app))?;
             Ok(ExitCode::SUCCESS)
         }
+    }
+}
+
+/// Register an exact hostname and prepare its Certbot webroot.
+#[derive(clap::Parser)]
+#[command(name = "vhost:add")]
+struct VhostAdd {
+    hostname: String,
+    /// Route to eligible backends configured for this site. Omit to park the host.
+    #[arg(long)]
+    site: Option<String>,
+}
+
+#[laravel::console::command]
+impl VhostAdd {
+    async fn handle(self, console: &mut Console) -> laravel::Result<()> {
+        let registry = Vhosts::from_env()?
+            .ok_or_else(|| io::Error::other("set APERTURE_VHOST_DIR to register a vhost"))?;
+        if let Some(site) = &self.site {
+            let pool = balancer::Balancer::from_env().map_err(io::Error::other)?;
+            if !pool.has_site(site) {
+                return Err(
+                    io::Error::other("site has no backends in APERTURE_BALANCER_CONFIG").into(),
+                );
+            }
+        }
+        console.line(serde_json::to_string(
+            &registry.add(&self.hostname, self.site.as_deref())?,
+        )?);
+        Ok(())
     }
 }
 
@@ -80,7 +115,6 @@ impl DatabasePing {
 async fn serve(app: Application) -> Result<(), Box<dyn Error>> {
     let stream_port = port("APERTURE_STREAM_PORT")?;
     let admin_port = port("APERTURE_ADMIN_PORT")?;
-    let tls = TlsConfig::from_env()?;
     let balancer = balancer::Balancer::from_env().map_err(|error| error.to_string())?;
     let loopback = IpAddr::V4(Ipv4Addr::LOCALHOST);
     let stream_ip = match env::var("APERTURE_STREAM_BIND") {
@@ -90,30 +124,78 @@ async fn serve(app: Application) -> Result<(), Box<dyn Error>> {
         Err(VarError::NotPresent) => loopback,
         Err(VarError::NotUnicode(_)) => return Err("invalid APERTURE_STREAM_BIND".into()),
     };
-    let stream_listener = Listener::bind(stream_ip, stream_port, tls.as_ref()).await?;
+    let registry = Vhosts::from_env()?;
+    let key = transport::configured_key()?;
+    let certbot = certbot::Certbot::from_env(registry.as_ref(), key.clone())?;
+    let tls = key
+        .map(|key| TlsConfig::with_resolver(Arc::new(rustls::sign::SingleCertAndKey::from(key))))
+        .transpose()?;
+    let managed_tls = certbot
+        .as_ref()
+        .map(|certs| TlsConfig::with_resolver(certs.clone()))
+        .transpose()?;
+    let stream_listener = Listener::bind(
+        stream_ip,
+        stream_port,
+        managed_tls.as_ref().or(tls.as_ref()),
+    )
+    .await?;
     let admin_listener = Listener::bind(loopback, admin_port, tls.as_ref()).await?;
 
+    let acme = match (&certbot, &registry) {
+        (Some(_), Some(registry)) => {
+            let listener = Listener::bind(stream_ip, port("APERTURE_ACME_PORT")?, None).await?;
+            Some((listener, registry.mount(Router::new(), None)))
+        }
+        _ if env::var_os("APERTURE_ACME_PORT").is_some() => {
+            return Err("APERTURE_ACME_PORT requires APERTURE_CERTBOT_LIVE_DIR".into());
+        }
+        _ => None,
+    };
     let stream = Router::new().route(STREAM_PATH, post(stream_fixture));
     app.boot().await.map_err(|error| {
         io::Error::other(format!("Laravel administration boot failed: {error}"))
     })?;
     let admin = Router::new().route(HEALTH_PATH, get_service(app.into_router().into_service()));
-    let (stream, admin) = balancer.routes(stream, admin);
+    let (stream, admin) = balancer.routes(stream, admin, registry.as_ref());
     let mut interrupt = signal(SignalKind::interrupt())?;
     let mut terminate = signal(SignalKind::terminate())?;
+    let hangup = certbot
+        .map(|certs| Ok::<_, io::Error>((certs, signal(SignalKind::hangup())?)))
+        .transpose()?;
     let (stop, shutdown) = watch::channel(());
     balancer.monitor(shutdown.clone());
 
     println!("stream {}", stream_listener.url()?);
     println!("admin {}", admin_listener.url()?);
+    if let Some((listener, _)) = &acme {
+        println!("acme {}", listener.url()?);
+    }
 
     tokio::try_join!(
         stream_listener.serve(stream, shutdown.clone()),
-        admin_listener.serve(admin, shutdown),
+        admin_listener.serve(admin, shutdown.clone()),
+        async {
+            if let Some((listener, router)) = acme {
+                listener.serve(router, shutdown).await?;
+            }
+            Ok(())
+        },
         async move {
             tokio::select! {
                 _ = interrupt.recv() => {}
                 _ = terminate.recv() => {}
+                result = async {
+                    let Some((certs, mut hangup)) = hangup else { return std::future::pending().await };
+                    while hangup.recv().await.is_some() {
+                        let certs = certs.clone();
+                        match tokio::task::spawn_blocking(move || certs.reload()).await? {
+                            Ok(()) => eprintln!("Certbot certificates reloaded"),
+                            Err(error) => eprintln!("Certbot reload rejected: {error}"),
+                        }
+                    }
+                    Ok::<_, io::Error>(())
+                } => result?,
             }
             stop.send_replace(());
             Ok(())

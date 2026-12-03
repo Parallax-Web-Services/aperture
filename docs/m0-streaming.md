@@ -41,7 +41,7 @@ APERTURE_TLS_CERT=/path/to/fullchain.pem APERTURE_TLS_KEY=/path/to/privkey.pem \
 | HTTP/2 | TLS 1.2 or 1.3 over TCP with the `h2` ALPN identifier. |
 | HTTP/3 | QUIC over UDP with TLS 1.3 and the `h3` ALPN identifier. HTTPS responses over TCP advertise the same port through `Alt-Svc`. |
 
-Startup fails if only one TLS setting is present, the PEM inputs are invalid, or a required socket cannot bind. Certificate changes take effect on restart. The initial listeners use a single certificate chain. Automatic renewal and per-site certificate selection remain pending.
+Startup fails if only one static TLS setting is present, the PEM inputs are invalid, or a required socket cannot bind. The default certificate pair is loaded at startup. Managed virtual hosts support SNI selection and atomic reload through Certbot's deploy hook. [Virtual host configuration](virtual-hosts.md)
 
 Use a curl build with the corresponding protocol enabled and supply the issuing CA file when it is outside the system trust store.
 
