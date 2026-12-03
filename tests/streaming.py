@@ -18,10 +18,16 @@ MAX_CONNECTIONS = 32
 WAIT_SECONDS = 5
 
 
-def start_server(stack):
+def start_server(stack, tls=None):
+    env = {**os.environ, "APERTURE_STREAM_PORT": "0", "APERTURE_ADMIN_PORT": "0"}
+    env.pop("APERTURE_TLS_CERT", None)
+    env.pop("APERTURE_TLS_KEY", None)
+    if tls is not None:
+        cert, key = tls
+        env.update(APERTURE_TLS_CERT=str(cert), APERTURE_TLS_KEY=str(key))
     process = subprocess.Popen(
         [BINARY],
-        env={**os.environ, "APERTURE_STREAM_PORT": "0", "APERTURE_ADMIN_PORT": "0"},
+        env=env,
         stdout=subprocess.PIPE,
         bufsize=0,
     )
@@ -36,6 +42,9 @@ def start_server(stack):
         address = urlsplit(url)
         if address.hostname != "127.0.0.1":
             raise RuntimeError(f"Expected a loopback listener, got {url}")
+        expected_scheme = "https" if tls is not None else "http"
+        if address.scheme != expected_scheme:
+            raise RuntimeError(f"Expected {expected_scheme}, got {url}")
         ports[name] = address.port
     return process, ports["stream"], ports["admin"]
 

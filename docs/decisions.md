@@ -13,7 +13,7 @@ Recorded: 2026-12-03.
 | D01 | Codename Aperture; Apache → Aperture | Use the name consistently. |
 | D02 | Build in Laravel Rust | Verify and use the actual Rust framework; hosted runtimes remain independent. |
 | D03 | Apache 2 and Nginx configuration compatibility | Migration preserves supported behavior with explicit coverage. |
-| D04 | High availability routing is first-class | Endpoint readiness, failure domains and routing continuity are core concepts. |
+| D04 | High availability is native | Qualify public ingress, ready workloads, and required state across independent failure domains. |
 | D05 | Restore HMVC-style composition through Rust | Logical components can dispatch locally or remotely with explicit context. |
 | D06 | Native Nebula and Nucleus support | Use existing Parallax infrastructure roles; avoid a parallel orchestration stack. |
 | D07 | Effortless autoscaling | Automate instance lifecycle within declared availability and capacity policy. |
@@ -22,6 +22,9 @@ Recorded: 2026-12-03.
 | D10 | Native WebSockets for games and bidding | Model session lifecycle and authoritative room/lot state explicitly. |
 | D11 | Avoid overengineered Docker stacks | Container orchestration is not a product prerequisite. |
 | D12 | Use diagrams without image generation | Keep architecture diagrams editable in Mermaid. |
+| D13 | Offer live video as a first-party Aperture service | Accept RTMP and RTMPS publishing and serve HLS playback over HTTPS. See [live video](live-video.md). |
+| D14 | Provide resilient in-memory database storage | Keep active state in memory and expose explicit replication, durability, and recovery guarantees through scoped application bindings. See [in-memory database](in-memory-database.md). |
+| D15 | Target mission-critical and latency-sensitive workloads | Use e-commerce, live auctions, multiplayer games including MMOs, and live video as availability and latency qualification profiles. |
 
 ## Proposed defaults
 
@@ -49,6 +52,7 @@ Recorded: 2026-12-03.
 | Which module behaviors are emulated first? | Actual application fixture needs and dependency coverage. | M2 |
 | What are the real Nebula/Nucleus interfaces? | Verified repositories, identities and capability negotiation. | M3 |
 | How does public ingress survive host loss? | Reachability and failure tests for the selected environment. | M3 |
+| Which database engine, API, replication, and persistence mechanism? | Tenant isolation, failover under write load, recovery of acknowledged data, and tail latency against the declared topology. | M3 storage qualification |
 | Which consistency and trust-expiry policies apply? | Partition, revocation and state-ownership requirements. | M3/M6 |
 | Which persistent store enforces bid order and fencing? | Atomic commit, deduplication and recovery tests. | M6 |
 | What is the sandbox boundary for hostile native code? | Threat model and kernel/microVM tradeoff evidence. | Before exposing untrusted multi-tenant execution. |

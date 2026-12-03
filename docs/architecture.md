@@ -13,6 +13,7 @@ The same identity and policy model covers HTTP requests, WebSocket sessions and 
 | Component | Owns | Boundary |
 | --- | --- | --- |
 | Aperture | HTTP/TLS serving, configuration behavior, endpoint selection, streaming, protocol adapters, HMVC dispatch and connection lifecycle | Does not execute arbitrary tenant code in the shared process. |
+| Aperture in-memory database | Tenant-scoped state bindings, replication, recovery, and the declared commit boundary | Has its own failure and resource boundary. Business logic runs with the application authority. |
 | Nucleus | Node identity, enrollment, inventory, sandbox lifecycle, placement and desired replica counts | Does not adjudicate bids or game rules. |
 | Nebula | Private connectivity between enrolled machines | Connectivity alone does not grant site or operation authorization. |
 | Positronic Control Plane | Site-facing policy and management workflows | Is outside the request critical path. |
@@ -32,6 +33,7 @@ flowchart TB
     Nucleus["Nucleus membership and policy"] -.-> Engine
     Engine --> Static["Static site sandbox"]
     Engine --> App["Application sandbox"]
+    App --> Data["Scoped in-memory database binding"]
     Engine --> Components["Authorized component dispatch"]
     Components --> Local["Local sandbox endpoint"]
     Components --> Remote["Remote endpoint over Nebula"]
@@ -49,7 +51,7 @@ Static file access occurs through a sandboxed responder or an equivalently const
 
 ## Framework boundary
 
-Laravel Rust is a beta framework built on Axum and Tokio. The [M0 streaming spike](m0-streaming.md) pins Laravel Rust 0.1.5 and serves its health endpoint on a separate loopback listener. The raw HTTP listener uses a standalone Axum router over Hyper and never enters the Laravel request pipeline. [Official installation](https://laravel.com/rust/docs/installation) and [middleware documentation](https://laravel.com/rust/docs/middleware).
+Laravel Rust is a beta framework built on Axum and Tokio. The [M0 streaming spike](m0-streaming.md) pins Laravel Rust 0.1.5 and serves its health endpoint on a separate loopback listener. The raw listener uses a standalone Axum router. Hyper handles HTTP/1.1 and HTTP/2 on TCP, and Quinn and Hyperium h3 dispatch HTTP/3 on UDP to the same routers. [Official installation](https://laravel.com/rust/docs/installation) and [middleware documentation](https://laravel.com/rust/docs/middleware).
 
 Ordinary framework handlers may read bodies and apply application input transformations. Transparent proxy traffic must preserve the required request bytes and protocol behavior without accidentally inheriting form processing, sessions, cookies or CSRF behavior. [Official request documentation](https://laravel.com/rust/docs/requests).
 
@@ -79,7 +81,7 @@ Host failure, process failure, stale membership, network partition, exhausted ca
 
 Nucleus supplies approved workload endpoints. Aperture combines those with current health observations. Existing routes can survive a management outage only within their explicit trust and validity policy. Write authorities stop accepting work when they lose valid ownership or the required durable-state guarantees.
 
-Machine-level availability requires independent hosts and an ingress path able to reach a survivor. Session storage, databases and file services have their own availability requirements. An interrupted WebSocket reconnects and recovers application state; the old transport is not assumed to migrate.
+Machine-level availability requires independent hosts and an ingress path able to reach a survivor. Evaluate each workload across ingress, ready compute, required state, and external dependencies. The [in-memory database](in-memory-database.md) has its own replication, recovery, and placement policy. After losing a WebSocket connection, the client reconnects and recovers application state.
 
 ## Initial scope
 

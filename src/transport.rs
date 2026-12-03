@@ -1,0 +1,242 @@
+mod http3;
+
+use std::env;
+use std::error::Error;
+use std::io;
+use std::net::Ipv4Addr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
+use hyper_util::server::conn::auto;
+use hyper_util::service::TowerToHyperService;
+use laravel::axum::Router;
+use laravel::axum::http::{HeaderValue, header};
+use laravel::axum::middleware;
+use laravel::axum::response::Response;
+use quinn::crypto::rustls::QuicServerConfig;
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::watch;
+use tokio::task::JoinSet;
+use tokio::time::timeout;
+use tokio_rustls::TlsAcceptor;
+
+const MAX_CONNECTIONS: usize = 32;
+const MAX_STREAMS: u32 = 16;
+const MAX_HEADERS: u32 = 32 * 1024;
+const STREAM_WINDOW: u32 = 64 * 1024;
+const CONNECTION_WINDOW: u32 = 256 * 1024;
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+const HEADER_TIMEOUT: Duration = Duration::from_secs(5);
+const CONNECTION_TIMEOUT: Duration = Duration::from_secs(15);
+
+pub struct TlsConfig {
+    tcp: TlsAcceptor,
+    quic: quinn::ServerConfig,
+}
+
+impl TlsConfig {
+    pub fn from_env() -> Result<Option<Self>, Box<dyn Error>> {
+        let (cert, key) = match (
+            env::var_os("APERTURE_TLS_CERT"),
+            env::var_os("APERTURE_TLS_KEY"),
+        ) {
+            (None, None) => return Ok(None),
+            (Some(cert), Some(key)) => (cert, key),
+            _ => return Err("APERTURE_TLS_CERT and APERTURE_TLS_KEY must be set together".into()),
+        };
+
+        let certificates = CertificateDer::pem_file_iter(cert)
+            .and_then(Iterator::collect)
+            .map_err(|error| format!("APERTURE_TLS_CERT: {error}"))?;
+        let key = PrivateKeyDer::from_pem_file(key)
+            .map_err(|error| format!("APERTURE_TLS_KEY: {error}"))?;
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let mut tcp = rustls::ServerConfig::builder_with_provider(provider.clone())
+            .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])?
+            .with_no_client_auth()
+            .with_single_cert(certificates, key)
+            .map_err(|error| format!("Invalid TLS certificate or private key: {error}"))?;
+        tcp.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+
+        let mut quic_tls = rustls::ServerConfig::builder_with_provider(provider)
+            .with_protocol_versions(&[&rustls::version::TLS13])?
+            .with_no_client_auth()
+            .with_cert_resolver(tcp.cert_resolver.clone());
+        quic_tls.alpn_protocols = vec![b"h3".to_vec()];
+
+        let mut quic =
+            quinn::ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(quic_tls)?));
+        let mut transport = quinn::TransportConfig::default();
+        transport
+            .max_concurrent_bidi_streams(MAX_STREAMS.into())
+            .max_concurrent_uni_streams(8_u32.into())
+            .stream_receive_window(STREAM_WINDOW.into())
+            .receive_window(CONNECTION_WINDOW.into())
+            .send_window(CONNECTION_WINDOW.into())
+            .datagram_receive_buffer_size(None);
+        quic.transport_config(Arc::new(transport));
+        quic.max_incoming(MAX_CONNECTIONS)
+            .incoming_buffer_size(u64::from(STREAM_WINDOW))
+            .incoming_buffer_size_total(u64::from(CONNECTION_WINDOW));
+
+        Ok(Some(Self {
+            tcp: TlsAcceptor::from(Arc::new(tcp)),
+            quic,
+        }))
+    }
+}
+
+pub struct Listener {
+    tcp: TcpListener,
+    secure: Option<SecureListener>,
+}
+
+struct SecureListener {
+    tls: TlsAcceptor,
+    quic: quinn::Endpoint,
+    alt_svc: HeaderValue,
+}
+
+impl Listener {
+    pub async fn bind(port: u16, tls: Option<&TlsConfig>) -> Result<Self, Box<dyn Error>> {
+        let tcp = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
+        let secure = match tls {
+            Some(tls) => {
+                let address = tcp.local_addr()?;
+                let quic = quinn::Endpoint::server(tls.quic.clone(), address)
+                    .map_err(|error| format!("Could not bind QUIC on UDP {address}: {error}"))?;
+                Some(SecureListener {
+                    tls: tls.tcp.clone(),
+                    quic,
+                    alt_svc: format!("h3=\":{}\"; ma=300", address.port()).parse()?,
+                })
+            }
+            None => None,
+        };
+        Ok(Self { tcp, secure })
+    }
+
+    pub fn url(&self) -> io::Result<String> {
+        let scheme = if self.secure.is_some() {
+            "https"
+        } else {
+            "http"
+        };
+        Ok(format!("{scheme}://{}", self.tcp.local_addr()?))
+    }
+
+    pub async fn serve(self, router: Router, mut shutdown: watch::Receiver<()>) -> io::Result<()> {
+        let Self { tcp, secure } = self;
+        let tcp_router = match &secure {
+            Some(secure) => {
+                let alt_svc = secure.alt_svc.clone();
+                router
+                    .clone()
+                    .layer(middleware::map_response(move |mut response: Response| {
+                        let alt_svc = alt_svc.clone();
+                        async move {
+                            response.headers_mut().insert(header::ALT_SVC, alt_svc);
+                            response
+                        }
+                    }))
+            }
+            None => router.clone(),
+        };
+        let mut connections = JoinSet::new();
+        loop {
+            tokio::select! {
+                _ = shutdown.changed() => break,
+                _ = connections.join_next(), if !connections.is_empty() => {}
+                socket = tcp.accept(), if connections.len() < MAX_CONNECTIONS => {
+                    let (socket, _) = socket?;
+                    let tls = secure.as_ref().map(|secure| secure.tls.clone());
+                    let router = tcp_router.clone();
+                    let shutdown = shutdown.clone();
+                    connections.spawn(async move {
+                        let _ = timeout(CONNECTION_TIMEOUT, serve_tcp(socket, tls, router, shutdown)).await;
+                    });
+                }
+                Some(incoming) = accept_quic(secure.as_ref()), if connections.len() < MAX_CONNECTIONS => {
+                    let router = router.clone();
+                    let shutdown = shutdown.clone();
+                    connections.spawn(async move {
+                        let _ = timeout(CONNECTION_TIMEOUT, http3::serve(incoming, router, shutdown)).await;
+                    });
+                }
+            }
+        }
+
+        drop(tcp);
+        if let Some(secure) = &secure {
+            secure.quic.set_server_config(None);
+        }
+        while connections.join_next().await.is_some() {}
+        Ok(())
+    }
+}
+
+async fn accept_quic(secure: Option<&SecureListener>) -> Option<quinn::Incoming> {
+    match secure {
+        Some(secure) => secure.quic.accept().await,
+        None => std::future::pending().await,
+    }
+}
+
+async fn serve_tcp(
+    socket: TcpStream,
+    tls: Option<TlsAcceptor>,
+    router: Router,
+    mut shutdown: watch::Receiver<()>,
+) {
+    let mut http = auto::Builder::new(TokioExecutor::new());
+    http.http1()
+        .timer(TokioTimer::new())
+        .header_read_timeout(HEADER_TIMEOUT)
+        .max_buf_size(MAX_HEADERS as usize)
+        .keep_alive(false);
+    http.http2()
+        .max_concurrent_streams(MAX_STREAMS)
+        .max_header_list_size(MAX_HEADERS)
+        .initial_stream_window_size(STREAM_WINDOW)
+        .initial_connection_window_size(CONNECTION_WINDOW)
+        .max_send_buf_size(STREAM_WINDOW as usize);
+
+    match tls {
+        Some(tls) => {
+            let socket = tokio::select! {
+                result = timeout(HANDSHAKE_TIMEOUT, tls.accept(socket)) => {
+                    let Ok(Ok(socket)) = result else { return };
+                    socket
+                }
+                _ = shutdown.changed() => return,
+            };
+            let http = if socket.get_ref().1.alpn_protocol() == Some(b"h2") {
+                http.http2_only()
+            } else {
+                http.http1_only()
+            };
+            drive_tcp(http, socket, router, shutdown).await;
+        }
+        None => drive_tcp(http, socket, router, shutdown).await,
+    }
+}
+
+async fn drive_tcp(
+    http: auto::Builder<TokioExecutor>,
+    socket: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    router: Router,
+    mut shutdown: watch::Receiver<()>,
+) {
+    let connection = http.serve_connection(TokioIo::new(socket), TowerToHyperService::new(router));
+    tokio::pin!(connection);
+    tokio::select! {
+        _ = &mut connection => {}
+        _ = shutdown.changed() => {
+            connection.as_mut().graceful_shutdown();
+            let _ = connection.await;
+        }
+    }
+}

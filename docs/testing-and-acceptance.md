@@ -67,6 +67,15 @@ For HMVC, test local/remote equivalence, scoped identity, parent deadline exhaus
 
 For each lot auction, inject failure before commit, after commit but before acknowledgement, and during authority reassignment. Retry the same command concurrently through different gateways. Assert one authoritative accepted outcome per idempotency key, durable result recovery, and rejection of stale authority. A reconnecting client must recover ordered events or an authoritative snapshot. Run corresponding ownership and reconnect tests for game rooms. See [realtime games and bidding](realtime-games-and-bidding.md).
 
+Run the [in-memory database](in-memory-database.md) qualification under load. Measure p95 and p99 latency, interruption, and observed data loss before, during, and after a named failure. Report successes and errors alongside latency so a degraded workload cannot appear healthy by dropping slow operations.
+
+| Workload | End-to-end evidence |
+| --- | --- |
+| E-commerce | Checkout retries produce one accepted order and inventory transition. Document which browsing or cart operations remain available during dependency loss. |
+| Auctions | Measure bid acknowledgement latency and recover a committed result when the acknowledgement is lost. |
+| Multiplayer and MMOs | Measure tail tick delay and player rejoin time under load. Exercise a zone or shard handoff and verify recovered player state. |
+| Live video | Measure publisher recovery, playback startup, rebuffering, and the live-edge gap across origin or worker loss. See [live video](live-video.md). |
+
 ## Release gate
 
 Publish the tested profile and runtime versions, active unsupported inventory, failed scenarios, resource envelope, and recovery measurements. A blocking mismatch prevents a compatibility claim for that profile. Exceptions require an explicit decision and visible limitation, not a silent test exclusion. Keep implementation milestones in [implementation plan](implementation-plan.md) and architectural exceptions in [decisions](decisions.md).

@@ -6,9 +6,16 @@ rust-version = "1.99"
 publish = false
 
 [dependencies]
+bytes = "=1.12.2"
+h3 = "=0.0.8"
+h3-quinn = "=0.0.10"
 http-body = "=1.1.0"
 http-body-util = "=0.1.5"
-hyper = { version = "=1.11.1", features = ["http1", "server"] }
-hyper-util = { version = "=0.1.21", features = ["service", "tokio"] }
+hyper = { version = "=1.11.1", features = ["http1", "http2", "server"] }
+hyper-util = { version = "=0.1.21", features = ["server-auto", "service", "tokio"] }
 laravel-rust = { version = "=0.1.5", default-features = false }
+quinn = { version = "=0.11.12", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
+rustls = { version = "=0.23.47", default-features = false, features = ["ring", "std", "tls12"] }
 tokio = { version = "=1.53.2", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring", "tls12"] }
+tower = { version = "=0.5.3", features = ["util"] }

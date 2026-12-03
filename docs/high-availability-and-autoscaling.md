@@ -32,7 +32,7 @@ flowchart TB
     N -. "Versioned membership and endpoints" .-> B
 ```
 
-An HA profile should require ready capacity across independent machine failure domains. Two workers on one machine do not meet that requirement. Redundant public ingress must be selected and tested explicitly. Database, storage, DNS, and application dependency availability are separate requirements; extra web replicas do not replicate durable state.
+An HA profile requires ready capacity across independent machine failure domains. Select and test redundant public ingress explicitly. Readiness depends on the requested operation and its required state. For example, an e-commerce catalog can stay available while checkout waits for authoritative inventory or settlement. Include the [in-memory database](in-memory-database.md), external databases, durable files, DNS, and external providers in the end-to-end failure model wherever the workload depends on them.
 
 ## Site policy
 
@@ -47,6 +47,7 @@ These are conceptual fields, not a committed configuration schema.
 | Demand target | Sustainable queue, latency, utilization, or connection load for the workload. |
 | Warm capacity | Ready spare capacity used to absorb bursts while additional instances start. |
 | Startup and drain budgets | Bounded time for readiness, outstanding requests, sessions, and cleanup. |
+| Recovery and latency targets | Allowed interruption and state loss under named failures, plus tail latency at the declared load. |
 | State and ownership profile | Stateless replica, scheduled worker, queue consumer, game room, or lot auction. |
 
 If minimum availability cannot be satisfied, expose a degraded state with its cause. Do not silently report HA because the desired replica count was recorded.

@@ -16,9 +16,10 @@ All site workloads in every slice remain sandboxed. Isolation is not a post-MVP 
 | M1: One host | Static and Laravel PHP fixture sites in separate native sandboxes | Supported config behavior matches reference server; cross-site access and resource interference tests pass. |
 | M2: Compatibility breadth | Apache and Nginx profiles with application fixtures | Directive/context matrix, `.htaccess` update behavior and HTTP/FastCGI differential results published. |
 | M3: Distributed routing | Two independent hosts, Nebula connectivity and Nucleus lifecycle adapter | Host/process/control-path failure scenarios demonstrate the stated availability boundary. |
+| M3: Native state | Tenant-scoped in-memory database binding on independent hosts with durable recovery for authoritative writes | Surviving write quorum retains acknowledged state and rejects stale ownership. Durable recovery restores state after total memory loss under the tested policy. |
 | M4: Autoscaling | Per-site capacity controller, warmup, readiness and drain | Load-driven expansion/contraction with capacity caps and no premature routing. |
 | M5: HMVC | Logical component API with local and remote adapters | Context, authorization, cancellation, recursion budgets and ambiguous-write behavior verified. |
-| M6: Realtime authority | Native WebSocket runtime plus game-room and lot-auction fixtures | Drain/reconnect, ordered durable bids, deduplication and fenced failover demonstrated. |
+| M6: Realtime authority | Native WebSocket runtime plus game-room, MMO zone or shard, and lot-auction fixtures | Drain/reconnect, ordered durable bids, deduplication, bounded simulation recovery, and fenced failover demonstrated. |
 | M7: Runtime qualification | Laravel Rust/Go/PHP, WordPress, Magento and static release profiles | Application-specific smoke and failure suites pass against pinned versions and declared dependencies. |
 
 Native WebSocket transport is designed during M0 and exercised during M1/M2; M6 adds domain authority and recovery semantics. Runtime adapter exploration can proceed alongside compatibility work. The table expresses release dependencies, not a requirement that one person work serially.
@@ -50,6 +51,10 @@ Serve both fixture sites through Aperture. Reload a valid routing change. Attemp
 
 Do not label this demonstration distributed HA; it establishes host-level serving, isolation and compatibility foundations.
 
+## First-party live video
+
+After the native sandbox and private HTTP delivery paths are available, qualify one isolated live channel from RTMP and RTMPS publishing to HLS playback over HTTPS. The [live video plan](live-video.md) defines the fixture, resource limits, and failure cases. This work can proceed independently of the game and bidding authority work after its prerequisites pass.
+
 ## Work packages suitable for parallel agents
 
 | Work package | Owns | Depends on |
@@ -77,7 +82,7 @@ Demonstrate per-site resource and filesystem boundaries, secret scoping and cont
 
 ### Availability
 
-Test loss of a worker, whole host, control connectivity and data dependency separately. Specify recovery time and state loss expectations as measured results. Keep public ingress and durable-state dependencies visible.
+Test loss of a worker, whole host, control connectivity and data dependency separately. Publish recovery time, recovery point, and latency targets by workload. Exercise ingress, ready capacity, and the [native state binding](in-memory-database.md) together for any end-to-end availability claim.
 
 ### Realtime
 

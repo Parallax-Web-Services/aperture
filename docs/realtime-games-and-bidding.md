@@ -20,6 +20,8 @@ Declared event classes determine overload behavior: disposable game updates may 
 
 Route a game session by tenant, game and room. Route a bid by tenant, consignor and **individual lot auction**. In Peak's model, the public auction groups independent lot auctions; the group is not a single shared bidding timeline.
 
+An MMO can use the same ownership contract for a world shard or zone. Place the simulation near its players within placement policy. Keep tick-level state with the active owner. Persist checkpoints and authoritative player state according to the game's recovery contract, and fence ownership during zone handoff or failover. See [in-memory database](in-memory-database.md).
+
 ```mermaid
 flowchart TB
     Clients["Players and bidders"] --> Edge["Aperture WebSocket endpoint"]
