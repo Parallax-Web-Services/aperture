@@ -85,13 +85,18 @@ impl Target {
         })
     }
 
-    pub async fn send(
+    pub async fn send(&self, request: Request<Body>) -> Result<Response<UpstreamBody>, Failure> {
+        self.send_with_host(request, None).await
+    }
+
+    pub(super) async fn send_with_host(
         &self,
         mut request: Request<Body>,
+        host: Option<HeaderValue>,
     ) -> Result<Response<UpstreamBody>, Failure> {
         request
             .headers_mut()
-            .insert(header::HOST, self.authority.clone());
+            .insert(header::HOST, host.unwrap_or_else(|| self.authority.clone()));
         timeout(IO_TIMEOUT, async {
             let socket = TcpStream::connect(self.address).await?;
             socket.set_nodelay(true)?;

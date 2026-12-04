@@ -6,6 +6,10 @@ default-run = "aperture"
 rust-version = "1.99"
 publish = false
 
+[[example]]
+name = "axum-site"
+path = "demo/apps/rust/main.rs"
+
 [features]
 foundationdb = ["dep:foundationdb"]
 

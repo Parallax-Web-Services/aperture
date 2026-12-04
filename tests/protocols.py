@@ -81,10 +81,10 @@ def create_certificates(directory):
     return ca, chain, key
 
 
-def request_headers(port, scheme, method, path):
+def request_headers(port, scheme, method, path, host=HOST):
     return [
         (":method", method), (":scheme", scheme),
-        (":authority", f"{HOST}:{port}"), (":path", path),
+        (":authority", f"{host}:{port}"), (":path", path),
     ]
 
 
@@ -98,10 +98,10 @@ class H2Client:
         self.http.initiate_connection()
         self.wire.sendall(self.http.data_to_send())
 
-    def request(self, method, path, *, end_stream=True, headers=()):
+    def request(self, method, path, *, end_stream=True, headers=(), host=HOST):
         stream = self.http.get_next_available_stream_id()
         self.http.send_headers(
-            stream, request_headers(self.port, self.scheme, method, path) + list(headers),
+            stream, request_headers(self.port, self.scheme, method, path, host) + list(headers),
             end_stream=end_stream,
         )
         self.wire.sendall(self.http.data_to_send())
@@ -157,9 +157,9 @@ class H3Client(QuicConnectionProtocol):
         for http_event in self.http.handle_event(event):
             self.events[http_event.stream_id].put_nowait(http_event)
 
-    def request(self, port, method, path, *, end_stream=True, headers=()):
+    def request(self, port, method, path, *, end_stream=True, headers=(), host=HOST):
         stream = self._quic.get_next_available_stream_id()
-        fields = request_headers(port, "https", method, path) + list(headers)
+        fields = request_headers(port, "https", method, path, host) + list(headers)
         self.http.send_headers(
             stream, [(name.encode(), value.encode()) for name, value in fields],
             end_stream=end_stream,

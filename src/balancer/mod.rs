@@ -22,7 +22,7 @@ use laravel::axum::{
     Router,
     body::Body,
     extract::{Request, State},
-    http::{HeaderName, Method, StatusCode, Uri, Version, header},
+    http::{HeaderName, HeaderValue, Method, StatusCode, Uri, Version, header},
     response::{IntoResponse, Response},
     routing::get,
 };
@@ -65,6 +65,7 @@ struct BackendConfig {
     site: Option<String>,
     address: Option<SocketAddr>,
     php_fpm_socket: Option<PathBuf>,
+    application_host: Option<String>,
     tls: Option<upstream::BackendTls>,
     #[serde(default = "health_path")]
     health_path: String,
@@ -79,6 +80,7 @@ struct Backend {
     site: Option<String>,
     target: BackendTarget,
     probe: Uri,
+    application_host: Option<HeaderValue>,
     node: Option<String>,
 }
 
@@ -95,7 +97,7 @@ impl BackendTarget {
         }
     }
 
-    async fn send(&self, mut req: Request) -> Result<Response, Failure> {
+    async fn send(&self, mut req: Request, host: Option<HeaderValue>) -> Result<Response, Failure> {
         match self {
             Self::Http(target) => {
                 *req.uri_mut() = Uri::from(
@@ -106,15 +108,15 @@ impl BackendTarget {
                 );
                 *req.version_mut() = Version::HTTP_11;
                 req.extensions_mut().clear();
-                Ok(target.send(req).await?.map(Body::new))
+                Ok(target.send_with_host(req, host).await?.map(Body::new))
             }
             Self::Php(endpoint) => endpoint.send(req).await,
         }
     }
 
-    async fn ready(&self, path: &Uri) -> bool {
+    async fn ready(&self, path: &Uri, host: Option<HeaderValue>) -> bool {
         let probe = Request::get(path.clone()).body(Body::empty()).unwrap();
-        let Ok(reply) = self.send(probe).await else {
+        let Ok(reply) = self.send(probe, host).await else {
             return false;
         };
         if !reply.status().is_success() {
@@ -221,6 +223,15 @@ impl Balancer {
         let mut addresses = HashSet::new();
         let mut backends = Vec::new();
         for entry in config.backends {
+            let application_host = match entry.application_host {
+                None => None,
+                Some(host) if entry.site.is_some() && entry.address.is_some() => {
+                    let name = crate::vhost::hostname(&host)
+                        .ok_or("application_host must be an exact DNS hostname")?;
+                    Some(HeaderValue::from_str(&name)?)
+                }
+                Some(_) => return Err("application_host requires a named HTTP site backend".into()),
+            };
             let target = match (entry.address, entry.php_fpm_socket, entry.tls) {
                 (Some(address), None, tls) => BackendTarget::Http(Target::new(address, tls)?),
                 (None, Some(path), None) => BackendTarget::Php(fastcgi::Endpoint::new(path)?),
@@ -264,6 +275,7 @@ impl Balancer {
                 site: entry.site,
                 target,
                 probe,
+                application_host,
                 node: entry.node_id,
             });
         }
@@ -372,7 +384,10 @@ impl Balancer {
                     probes.spawn(async move {
                         let backend = &pool.backends[index];
                         let revision = pool.lock().servers[index].admission_revision;
-                        let healthy = backend.target.ready(&backend.probe).await;
+                        let healthy = backend
+                            .target
+                            .ready(&backend.probe, backend.application_host.clone())
+                            .await;
                         let mut state = pool.lock();
                         let server = &mut state.servers[index];
                         if server.admission_revision == revision {
@@ -503,6 +518,62 @@ async fn proxy(State(pool): State<Arc<Balancer>>, request: Request) -> Response 
     proxy_request(pool, request, None).await
 }
 
+fn prepare_proxy_headers(
+    parts: &mut laravel::axum::http::request::Parts,
+    application: bool,
+) -> Result<Option<HeaderValue>, ()> {
+    let public_host = if application {
+        // The vhost router already matched the request authority to this site. Capture it
+        // before removing hop-by-hop fields, including any nominated by Connection.
+        let host = parts
+            .uri
+            .authority()
+            .and_then(|a| HeaderValue::from_str(a.as_str()).ok())
+            .or_else(|| parts.headers.get(header::HOST).cloned());
+        Some(host.ok_or(())?)
+    } else {
+        None
+    };
+    upstream::end_to_end(&mut parts.headers)?;
+    let forwarded: Vec<HeaderName> = parts
+        .headers
+        .keys()
+        .filter(|name| {
+            // WSGI and Rack map HTTP field names to CGI variables.
+            let alias;
+            let name = if application && name.as_str().contains('_') {
+                alias = name.as_str().replace('_', "-");
+                alias.as_str()
+            } else {
+                name.as_str()
+            };
+            matches!(name, "forwarded" | "x-real-ip")
+                || name.starts_with("x-forwarded-")
+                || (application && name == "client-ip")
+        })
+        .cloned()
+        .collect();
+    for name in forwarded {
+        parts.headers.remove(name);
+    }
+    if application {
+        let secure = parts
+            .extensions
+            .get::<crate::transport::TlsServerName>()
+            .is_some();
+        parts.headers.insert(
+            "x-forwarded-proto",
+            HeaderValue::from_static(if secure { "https" } else { "http" }),
+        );
+        if let Some(peer) = parts.extensions.get::<crate::transport::ClientAddress>() {
+            let client =
+                HeaderValue::from_str(&peer.0.ip().to_string()).expect("IP addresses are ASCII");
+            parts.headers.insert("x-forwarded-for", client);
+        }
+    }
+    Ok(public_host)
+}
+
 pub(super) async fn proxy_request(
     pool: Arc<Balancer>,
     request: Request,
@@ -526,27 +597,16 @@ pub(super) async fn proxy_request(
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
     let (mut parts, body) = request.into_parts();
-    if upstream::end_to_end(&mut parts.headers).is_err() {
+    let index = dispatch.index;
+    let application = pool.backends[index].application_host.is_some();
+    let Ok(public_host) = prepare_proxy_headers(&mut parts, application) else {
         return StatusCode::BAD_REQUEST.into_response();
-    }
-    let forwarded: Vec<HeaderName> = parts
-        .headers
-        .keys()
-        .filter(|name| {
-            matches!(name.as_str(), "forwarded" | "x-real-ip")
-                || name.as_str().starts_with("x-forwarded-")
-        })
-        .cloned()
-        .collect();
-    for name in forwarded {
-        parts.headers.remove(name);
-    }
+    };
     if parts.uri.path_and_query().is_none() {
         return StatusCode::BAD_REQUEST.into_response();
     }
     let req = Request::from_parts(parts, Body::new(Limited::new(body, super::MAX_BODY_BYTES)));
-    let index = dispatch.index;
-    let response = match pool.backends[index].target.send(req).await {
+    let response = match pool.backends[index].target.send(req, public_host).await {
         Ok(response) => response,
         Err(error) => {
             dispatch.outcome = "failed";

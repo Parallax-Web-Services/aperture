@@ -4,6 +4,8 @@ Status: proposed initial sequence, 2026-12-03. The [M0 streaming spike](m0-strea
 
 The [load-balancing demo](load-balancing.md) exercises single-host routing, real Nucleus membership over a Nebula relay, and revocation. The [static site worker](static-sites.md) and [Laravel PHP-FPM worker](php-fpm.md) each serve a read-only release and have differential fixtures against Ubuntu Apache 2.4.52. Stopping and replacing the PHP sandbox leaves a separately routed static site available. A [single-host rollout test](php-fpm.md#replace-one-of-two-php-workers) drains and replaces one of two same-site PHP workers under HTTPS traffic and checks application write counts. Production resource admission, configuration rollback and independent-host failover still need qualification.
 
+The [HTTP application demo](http-applications.md) runs six framework sites on one Linux host. It compares their HTTPS responses with direct application requests and checks continued service on five hostnames during a Node.js worker outage and replacement.
+
 ## Delivery principle
 
 Build a working replacement in small vertical slices. Preserve the complete product direction while proving individual contracts. A milestone is complete when its observable behavior and failure cases pass, not when the corresponding class or diagram exists.

@@ -20,8 +20,6 @@ from pathlib import Path
 from select import select
 from urllib.parse import urlsplit
 
-from mcp import StdioServerParameters
-from mcp.client import Client
 from static_site import wait_for
 from streaming import BINARY, STREAM_PATH, WAIT_SECONDS, request, stop_server
 
@@ -112,6 +110,9 @@ class VirtualHosts(unittest.TestCase):
         self.assertEqual(request(ports["stream"], "GET", "/", {"Host": name})[0], 404)
 
         async def operate():
+            from mcp import StdioServerParameters
+            from mcp.client import Client
+
             # Exercise a missing Certbot executable without contacting a CA.
             params = StdioServerParameters(command=sys.executable, args=[str(OPERATOR), "mcp"], env={**self.env, "PATH": str(self.root)})
             async with Client(params, read_timeout_seconds=10) as client:

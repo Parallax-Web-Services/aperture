@@ -6,7 +6,7 @@
 
 **Accepted direction:** Aperture serves static sites, Laravel Rust, Laravel Go, Laravel PHP, WordPress and Magento applications. Every site has an operating-system isolation boundary, including static sites and compiled applications. High availability, scaling, HMVC composition, and persistent connections are native concerns. Docker and Kubernetes are not deployment prerequisites; optional packaging adapters may be added later.
 
-The [static site worker](static-sites.md) and [Laravel PHP-FPM proof](php-fpm.md) document the executable profiles and their evidence. The broader runtime manifests, supervision and readiness protocols below are proposals.
+Executable profiles cover static files, Laravel PHP through FastCGI, and independently deployed HTTP applications. The HTTP fixtures run ASP.NET Core, Django, Rails, Node.js, Go and Rust concurrently. The broader runtime manifests and supervision protocols below are proposals. [Static site worker](static-sites.md) · [Laravel PHP-FPM](php-fpm.md) · [Tested HTTP runtimes and deployment](http-applications.md)
 
 ## Separate server implementation from hosted runtime
 
@@ -22,6 +22,7 @@ Hosted applications do not need to adopt Laravel Rust. Aperture routes to their 
 | Laravel Rust | Release executable exposing a local HTTP endpoint; optional native logical modules | Assets/views, secrets, database, queues, uploads, scheduler ownership |
 | Laravel Go and other Go applications | Executable exposing HTTP or another explicitly supported upstream protocol | Target OS/architecture, linked libraries, assets, certificates, external services |
 | Laravel PHP and other PHP applications | Explicit FastCGI worker pool or a separately qualified HTTP application server | PHP version/extensions, process settings, writable directories, sessions, jobs |
+| ASP.NET Core, Django, Rails, Node.js, Go and Rust HTTP sites | Named HTTP backend, native socket activation or an already isolated application server | Runtime and application release, allowed hostnames, trusted proxy, readiness path and data services |
 | WordPress | Qualified PHP profile plus unchanged site rules where supported | Database, uploads, plugins/themes, scheduled work, cache behavior |
 | Magento | Qualified PHP profile and application-specific deployment rules | Version-matched database, search, cache, messaging, media, cron and consumers |
 

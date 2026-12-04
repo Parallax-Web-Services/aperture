@@ -6,6 +6,7 @@ import json
 import os
 import socket
 import ssl
+import subprocess
 import tempfile
 import threading
 import time
@@ -16,7 +17,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 from protocols import H2Client, H2Data, H2Headers, H3_ALPN, H3Client, H3Headers, QuicConfiguration, connect, create_certificates
-from streaming import MAX_BODY_BYTES, STREAM_PATH, start_server
+from static_site import gateway_environment
+from streaming import BINARY, MAX_BODY_BYTES, STREAM_PATH, start_server
+from vhosts import tls_request
 
 
 def call(port, method, path, body=None, headers=None):
@@ -216,6 +219,74 @@ class BalancerTests(unittest.TestCase):
         origin.ready = True
         eventually(lambda: self.report()["backends"][0]["health"] == "ready")
         self.assertEqual(call(self.stream, "GET", "/")[0], 200)
+
+    def test_named_application_public_authority_and_peer_across_protocols(self):
+        origin = self.origin()
+        pool = self.directory / "apps.json"
+        registry = self.directory / "hosts"
+        registry.mkdir()
+        host = "localhost"
+        ca, cert, key = create_certificates(self.directory)
+        pool.write_text(json.dumps({"mode": "round_robin", "backends": [
+            self.backend(origin, "shop-1", site="shop", application_host="probe.example.test"),
+        ]}))
+        with gateway_environment(pool, APERTURE_VHOST_DIR=str(registry)):
+            subprocess.run([BINARY, "vhost:add", host, "--site", "shop"], check=True, capture_output=True, timeout=5)
+            _, plain, _ = start_server(self.stack)
+            _, secure, _ = start_server(self.stack, (cert, key))
+        eventually(lambda: call(plain, "GET", "/", headers={"Host": host})[0] == 200)
+        eventually(lambda: tls_request(secure, host, ca)[1] == 200)
+        payload = b"raw\x00body"
+        fields = [("x-forwarded-proto", "other"), ("client-ip", "192.0.2.1"),
+                  ("x_forwarded_for", "192.0.2.2"), ("content-length", str(len(payload)))]
+        self.assertEqual(call(plain, "POST", "/plain", payload, {**dict(fields), "Host": f"{host}:{plain}"})[2], payload)
+
+        tls = ssl.create_default_context(cafile=str(ca))
+        tls.set_alpn_protocols(["h2"])
+        with socket.create_connection(("127.0.0.1", secure), 4) as tcp:
+            with tls.wrap_socket(tcp, server_hostname=host) as wire:
+                client = H2Client(wire, secure, "https")
+                stream = client.request("POST", "/h2", end_stream=False, headers=fields, host=host)
+                client.send(stream, payload, end_stream=True)
+                self.assertEqual(dict(client.event(stream, H2Headers).headers)[":status"], "200")
+                self.assertEqual(client.event(stream, H2Data).data, payload)
+
+        async def quic():
+            config = QuicConfiguration(is_client=True, alpn_protocols=H3_ALPN, cafile=str(ca), server_name=host)
+            async with connect("127.0.0.1", secure, configuration=config, create_protocol=H3Client) as client:
+                stream = client.request(secure, "POST", "/h3", end_stream=False, headers=fields, host=host)
+                client.send(stream, payload, end_stream=True)
+                self.assertEqual(dict((await client.event(stream, H3Headers)).headers)[b":status"], b"200")
+                self.assertEqual(await client.read(stream, len(payload)), payload)
+        asyncio.run(quic())
+        self.assertEqual([p for p, _, _ in origin.writes], ["/plain", "/h2", "/h3"])
+        for path, raw, received in origin.writes:
+            headers = {key.lower(): value for key, value in raw.items()}
+            self.assertEqual(received, payload)
+            self.assertEqual(headers["host"], f"{host}:{plain if path == '/plain' else secure}")
+            self.assertEqual(headers["x-forwarded-proto"], "http" if path == "/plain" else "https")
+            self.assertEqual(headers["x-forwarded-for"], "127.0.0.1")
+            self.assertNotIn("x_forwarded_for", headers)
+            self.assertNotIn("client-ip", headers)
+
+    def test_application_host_requires_an_exact_dns_name_and_http_site(self):
+        pool = self.directory / "invalid.json"
+        registry = self.directory / "hosts"
+        registry.mkdir()
+        address = {"address": "127.0.0.1:12345"}
+        for target, host, error in (
+            (address, "shop.test", "named HTTP site"),
+            ({**address, "site": "shop"}, "*.example.test", "exact DNS hostname"),
+            ({"php_fpm_socket": "/tmp/php-fixture.sock", "site": "shop"}, "shop.test", "named HTTP site"),
+        ):
+            with self.subTest(target=target, host=host):
+                pool.write_text(json.dumps({"mode": "round_robin", "backends": [
+                    {**target, "name": "worker", "application_host": host},
+                ]}))
+                with gateway_environment(pool, APERTURE_VHOST_DIR=str(registry)):
+                    result = subprocess.run([BINARY], capture_output=True, text=True, timeout=4)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(error, result.stderr)
 
     def test_verified_https_backend_and_upload_limit(self):
         ca, chain, key = create_certificates(self.directory)
