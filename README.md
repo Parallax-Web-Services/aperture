@@ -27,6 +27,10 @@ The Laravel Rust gateway can serve a static site through an isolated Rust worker
 
 Aperture serves a Laravel PHP application through a private PHP-FPM socket. The runnable proof compares the same requests through Aperture and Apache, including form fields, binary bodies, and chunked uploads. Stop the PHP worker and its hostname returns 503 while a neighboring static site stays available. The live status page shows the worker leave and rejoin rotation. [Run the PHP-FPM proof](docs/php-fpm.md)
 
+### WordPress and Magento demos
+
+Run a WordPress publication and a Magento Open Source print shop side by side with `python3 demo/cms/run.py --serve 600`. Aperture serves both HTTPS hostnames and shows each origin on its status page. Read a published article with an uploaded photograph, leave a comment, or open a product and add it to a guest cart. Each site has its own database. [Setup and individual demo commands](docs/wordpress-magento.md)
+
 ### .NET, Django, Rails, Node.js, Go and Rust hosting
 
 Aperture serves ASP.NET Core on Kestrel, Django on Gunicorn, Rails on Puma, Express on Node.js, Go with chi, and Rust with Axum. Each application runs in a separate Linux sandbox behind its own HTTPS hostname. The six-site demo compares binary POST responses against the applications directly, then stops Express and verifies that the other five sites still answer. [Run the demo or connect a site](docs/http-applications.md)

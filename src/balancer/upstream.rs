@@ -155,6 +155,20 @@ impl HttpBody for UpstreamBody {
         self.body.is_end_stream()
     }
 }
+
+pub(super) fn join_cookie_fields(headers: &mut HeaderMap) -> Result<(), ()> {
+    // HTTP/2 and HTTP/3 can split Cookie across field lines for compression.
+    // HTTP/1.1 origins and CGI applications expect one semicolon-delimited field.
+    let fields = headers.get_all(header::COOKIE);
+    if fields.iter().nth(1).is_some() {
+        let values: Vec<_> = fields.iter().map(HeaderValue::as_bytes).collect();
+        let mut combined = HeaderValue::try_from(values.join(b"; ".as_slice())).map_err(|_| ())?;
+        combined.set_sensitive(true);
+        headers.insert(header::COOKIE, combined);
+    }
+    Ok(())
+}
+
 pub(super) fn end_to_end(headers: &mut HeaderMap) -> Result<(), ()> {
     let mut nominated = Vec::new();
     for value in headers.get_all(header::CONNECTION) {

@@ -23,12 +23,12 @@ Hosted applications do not need to adopt Laravel Rust. Aperture routes to their 
 | Laravel Go and other Go applications | Executable exposing HTTP or another explicitly supported upstream protocol | Target OS/architecture, linked libraries, assets, certificates, external services |
 | Laravel PHP and other PHP applications | Explicit FastCGI worker pool or a separately qualified HTTP application server | PHP version/extensions, process settings, writable directories, sessions, jobs |
 | ASP.NET Core, Django, Rails, Node.js, Go and Rust HTTP sites | Named HTTP backend, native socket activation or an already isolated application server | Runtime and application release, allowed hostnames, trusted proxy, readiness path and data services |
-| WordPress | Qualified PHP profile plus unchanged site rules where supported | Database, uploads, plugins/themes, scheduled work, cache behavior |
-| Magento | Qualified PHP profile and application-specific deployment rules | Version-matched database, search, cache, messaging, media, cron and consumers |
+| WordPress | Named HTTP origin with Apache and PHP. The demo exercises permalinks, media uploads, REST and comments. | Per-site MySQL, uploads and theme. Broader plugin and scheduled workloads need qualification. |
+| Magento Open Source | Named HTTP origin with Apache and PHP. The demo exercises product pages, catalog media, GraphQL and a guest cart. | Per-site MySQL and OpenSearch. Payments, administration, scheduled jobs and extensions need qualification. |
 
 Laravel Go is documented as using Go's standard HTTP handler foundation; see its [installation documentation](https://laravel.com/go/docs/installation). PHP-FPM is a viable initial adapter. It supports separately configured worker pools; its FastCGI listener must remain private to authorized callers. See the [PHP-FPM manual](https://www.php.net/manual/en/install.fpm.php).
 
-WordPress publishes PHP/database requirements and recommends account-specific execution. Magento-family deployments need a version-specific dependency manifest: the applicable edition, release, extensions, and external services must be recorded. Consult [WordPress requirements](https://wordpress.org/about/requirements/) and [Adobe Commerce system requirements](https://experienceleague.adobe.com/en/docs/commerce-operations/installation-guide/system-requirements). Aperture certification does not establish vendor certification for a new web server.
+The runnable WordPress and Magento examples record their exact application versions, dependencies and tested flows. Additional editions, extensions and services need their own evidence. [WordPress and Magento demos](wordpress-magento.md) · [WordPress requirements](https://wordpress.org/about/requirements/) · [Adobe Commerce system requirements](https://experienceleague.adobe.com/en/docs/commerce-operations/installation-guide/system-requirements)
 
 ## Proposed workload manifest
 

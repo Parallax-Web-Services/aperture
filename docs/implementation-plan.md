@@ -6,6 +6,8 @@ The [load-balancing demo](load-balancing.md) exercises single-host routing, real
 
 The [HTTP application demo](http-applications.md) runs six framework sites on one Linux host. It compares their HTTPS responses with direct application requests and checks continued service on five hostnames during a Node.js worker outage and replacement.
 
+The [WordPress and Magento demos](wordpress-magento.md) add database-backed PHP sites to the named HTTP origin profile. They exercise WordPress publishing and media, a Magento product and guest cart, and the effect of a store database outage on the neighboring publication.
+
 ## Delivery principle
 
 Build a working replacement in small vertical slices. Preserve the complete product direction while proving individual contracts. A milestone is complete when its observable behavior and failure cases pass, not when the corresponding class or diagram exists.

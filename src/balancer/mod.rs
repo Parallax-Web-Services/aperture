@@ -535,6 +535,9 @@ fn prepare_proxy_headers(
         None
     };
     upstream::end_to_end(&mut parts.headers)?;
+    if matches!(parts.version, Version::HTTP_2 | Version::HTTP_3) {
+        upstream::join_cookie_fields(&mut parts.headers)?;
+    }
     let forwarded: Vec<HeaderName> = parts
         .headers
         .keys()

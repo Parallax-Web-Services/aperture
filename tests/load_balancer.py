@@ -93,7 +93,7 @@ class Origin(BaseHTTPRequestHandler):
             body = b""
         else:
             body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
-        self.server.writes.append((self.path, dict(self.headers), body))
+        self.server.writes.append((self.path, self.headers, body))
         if self.path == "/commit":
             self.connection.shutdown(socket.SHUT_RDWR)
             return
@@ -239,7 +239,10 @@ class BalancerTests(unittest.TestCase):
         payload = b"raw\x00body"
         fields = [("x-forwarded-proto", "other"), ("client-ip", "192.0.2.1"),
                   ("x_forwarded_for", "192.0.2.2"), ("content-length", str(len(payload)))]
-        self.assertEqual(call(plain, "POST", "/plain", payload, {**dict(fields), "Host": f"{host}:{plain}"})[2], payload)
+        cookies = "visit=1; cart=demo; lang=en"
+        plain_fields = {**dict(fields), "Host": f"{host}:{plain}", "Cookie": cookies}
+        self.assertEqual(call(plain, "POST", "/plain", payload, plain_fields)[2], payload)
+        fields.extend([("cookie", "visit=1"), ("cookie", "cart=demo; lang=en")])
 
         tls = ssl.create_default_context(cafile=str(ca))
         tls.set_alpn_protocols(["h2"])
@@ -263,6 +266,7 @@ class BalancerTests(unittest.TestCase):
         for path, raw, received in origin.writes:
             headers = {key.lower(): value for key, value in raw.items()}
             self.assertEqual(received, payload)
+            self.assertEqual(raw.get_all("Cookie"), [cookies], path)
             self.assertEqual(headers["host"], f"{host}:{plain if path == '/plain' else secure}")
             self.assertEqual(headers["x-forwarded-proto"], "http" if path == "/plain" else "https")
             self.assertEqual(headers["x-forwarded-for"], "127.0.0.1")

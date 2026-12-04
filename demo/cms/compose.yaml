@@ -1,0 +1,82 @@
+x-db: &database
+  image: mysql:8.4.13@sha256:76f0358884cb92d9a086d24e5671c38048d3fef40f2588703d73eb55392d6b69
+  command: ["--log-bin-trust-function-creators=1", "--innodb-buffer-pool-size=128M", "--max-connections=50"]
+  mem_limit: 768m
+  pids_limit: 256
+  healthcheck:
+    test: ["CMD-SHELL", "MYSQL_PWD=$$MYSQL_PASSWORD mysql --protocol=tcp -h 127.0.0.1 -u $$MYSQL_USER -D $$MYSQL_DATABASE -e 'SELECT 1' >/dev/null"]
+    interval: 2s
+    timeout: 3s
+    retries: 90
+
+services:
+  wordpress-db:
+    <<: *database
+    environment:
+      MYSQL_DATABASE: wordpress
+      MYSQL_USER: wordpress
+      MYSQL_PASSWORD: ${DEMO_WP_PASSWORD:?}
+      MYSQL_ROOT_PASSWORD: ${DEMO_WP_ROOT_PASSWORD:?}
+    networks: [wordpress-data]
+  wordpress:
+    image: wordpress:7.1.5-php8.4-apache@sha256:7aa67f566e296026d1c318fd052d8d32dca54382cf834a8083c147a5ecc53f23
+    depends_on:
+      wordpress-db:
+        condition: service_healthy
+    environment:
+      WORDPRESS_DB_HOST: wordpress-db
+      WORDPRESS_DB_NAME: wordpress
+      WORDPRESS_DB_USER: wordpress
+      WORDPRESS_DB_PASSWORD: ${DEMO_WP_PASSWORD:?}
+      WORDPRESS_CONFIG_EXTRA: |
+        define('DISABLE_WP_CRON', true);
+        define('DISALLOW_FILE_MODS', true);
+        define('WP_HTTP_BLOCK_EXTERNAL', true);
+    ports: ["127.0.0.1::80"]
+    mem_limit: 512m
+    pids_limit: 128
+    networks: [wordpress-web, wordpress-data]
+  magento-db:
+    <<: *database
+    environment:
+      MYSQL_DATABASE: magento
+      MYSQL_USER: magento
+      MYSQL_PASSWORD: ${DEMO_SHOP_PASSWORD:?}
+      MYSQL_ROOT_PASSWORD: ${DEMO_SHOP_ROOT_PASSWORD:?}
+    networks: [magento-data]
+  search:
+    image: opensearchproject/opensearch:3.9.0@sha256:adfa61f85025d06b4aeb562e7e74fde7e31c437039c93c3862c17e9acebd6c7c
+    environment:
+      discovery.type: single-node
+      node.store.allow_mmap: "false"
+      DISABLE_INSTALL_DEMO_CONFIG: "true"
+      DISABLE_SECURITY_PLUGIN: "true"
+      OPENSEARCH_JAVA_OPTS: -Xms512m -Xmx512m
+    mem_limit: 1536m
+    pids_limit: 512
+    networks: [magento-data]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS 'http://127.0.0.1:9200/_cluster/health?wait_for_status=yellow&timeout=2s' >/dev/null"]
+      interval: 3s
+      timeout: 4s
+      retries: 90
+  magento:
+    build: ./magento
+    image: aperture-demo-magento:2.4.9
+    depends_on:
+      magento-db:
+        condition: service_healthy
+      search:
+        condition: service_healthy
+    environment:
+      DEMO_SHOP_PASSWORD: ${DEMO_SHOP_PASSWORD:?}
+    ports: ["127.0.0.1::80"]
+    mem_limit: 1536m
+    pids_limit: 128
+    networks: [magento-web, magento-data]
+
+networks:
+  wordpress-web: {}
+  wordpress-data: {internal: true}
+  magento-web: {}
+  magento-data: {internal: true}

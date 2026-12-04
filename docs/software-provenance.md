@@ -52,3 +52,16 @@ Aperture selected these components on 2026-12-04 for local hosting qualification
 | Rust and Axum | The fixture reuses the gateway's pinned Rust toolchain and existing Tokio/Axum dependency resolution. [Axum source](https://github.com/tokio-rs/axum) · [Cargo lock](../Cargo.lock) |
 
 The test decision identifies upstream projects, distribution channels and consumed versions. Beneficial control and sponsor rights, individual release permissions, transitive publisher reviews, native base-image SBOMs and signed build attestations remain open for a production distribution.
+
+## WordPress and Magento fixtures
+
+On 2026-12-04 Aperture selected the following components for the disposable publishing and storefront demos. The gateway adds no package dependencies for these sites. [Version matrix and scope](wordpress-magento.md) · [Image digests](../demo/cms/compose.yaml)
+
+| Component | Release and distribution evidence |
+| --- | --- |
+| WordPress 7.1.5 | The WordPress core team publishes the application. The Docker Official Image packages it with PHP 8.4.28 and Apache 2.4.71. The fixture pins the complete image by registry digest. [Core team](https://make.wordpress.org/core/) · [Image source](https://github.com/docker-library/wordpress) |
+| Magento Open Source 2.4.9 | Adobe's Magento project publishes the public core source. The build verifies the SHA-256 of the archive for commit `755e34dd689021c5165db9d35ecff74f7dc51527` and installs its upstream production dependency lock. PHP 8.5.13 and Composer 2.10.3 use digest-pinned official images. [Source and dependency lock](https://github.com/magento/magento2/blob/755e34dd689021c5165db9d35ecff74f7dc51527/composer.lock) · [Build recipe](../demo/cms/magento/Dockerfile) |
+| MySQL 8.4.13 and OpenSearch 3.9.0 | Oracle develops MySQL. The OpenSearch Software Foundation supports the search project under the Linux Foundation. The fixtures pin the Docker Official MySQL image and the OpenSearch project image. [MySQL](https://www.mysql.com/about/) · [OpenSearch project](https://opensearch.org/about/) |
+| Earthrise photograph | NASA Image and Video Library, Apollo 8 image AS08-14-2383. The demo includes the 1280-pixel JPEG with SHA-256 `4326e44ea3266c7dd28a65f17117290ca16000f2a719af32b8c79b0e36e8c058`. [NASA record](https://images.nasa.gov/details/as08-14-2383) · [Source JPEG](https://images-assets.nasa.gov/image/as08-14-2383/as08-14-2383~medium.jpg) |
+
+The Magento build installs native extension build dependencies from the base distribution's Debian repositories. Exact Debian package revisions, builder attestations, transitive publishers, sponsor rights and beneficial control require further review before distributing a production image.
