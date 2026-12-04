@@ -8,6 +8,8 @@ The [HTTP application demo](http-applications.md) runs six framework sites on on
 
 The [WordPress and Magento demos](wordpress-magento.md) add database-backed PHP sites to the named HTTP origin profile. They exercise WordPress publishing and media, a Magento product and guest cart, and the effect of a store database outage on the neighboring publication.
 
+The [mixed-trust deployment proposal](trusted-core-and-burst.md) defines a three-node HA target, admission for confidential burst workers and persistence tests for MySQL and site media. Its independent-host exercise is part of M3.
+
 ## Delivery principle
 
 Build a working replacement in small vertical slices. Preserve the complete product direction while proving individual contracts. A milestone is complete when its observable behavior and failure cases pass, not when the corresponding class or diagram exists.

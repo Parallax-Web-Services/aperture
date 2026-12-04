@@ -57,7 +57,9 @@ Park a hostname and issue its certificate with `add vhost shop.example.test, wit
 
 Applications can select a default or request a connection by name. FoundationDB requires the `foundationdb` Cargo feature and the native client library. [Configure named connections](docs/in-memory-database.md#configure-named-connections) · [Software provenance policy and engine decisions](docs/software-provenance.md)
 
-Nucleus and Nebula form Parallax’s distributed private cloud. Nucleus manages trusted compute membership and workload lifecycle. Broader PHP application support, Apache and Nginx compatibility, multi-host availability, storage qualification, and first-party video remain on the [implementation plan](docs/implementation-plan.md).
+In Parallax’s distributed private cloud, Nebula orchestrates placement across the fleet and Nucleus is the execution engine on each device. The proposed HA topology keeps essential services on three trusted nodes and uses eligible phones and laptops for bursts. [Trusted core and burst capacity](docs/trusted-core-and-burst.md)
+
+Broader PHP application support, Apache and Nginx compatibility, multi-host availability, storage qualification, and first-party video remain on the [implementation plan](docs/implementation-plan.md).
 
 ## Run locally
 
@@ -86,7 +88,7 @@ The streaming fixture echoes the payload. The health endpoint returns HTTP 200 a
 | Broad application support | Laravel Rust, Laravel Go, Laravel PHP, WordPress, Magento, static sites and additional runtime adapters. |
 | HMVC composition | Applications can invoke logical components locally or across authorized sandboxes and hosts. |
 | Native WebSockets | Long-lived sessions, backpressure, draining and reconnect support are part of the request model. |
-| Parallax integration | Nebula supplies distributed connectivity; Nucleus supplies compute membership, workload lifecycle and placement. |
+| Parallax integration | Nebula owns cluster placement and private connectivity. Nucleus manages membership and runs workloads on each device. |
 | Small operational footprint | Ordinary processes and native isolation are the default. Docker and Kubernetes are not deployment prerequisites. |
 
 ## Planned architecture
@@ -94,18 +96,20 @@ The streaming fixture echoes the payload. The health endpoint returns HTTP 200 a
 ```mermaid
 flowchart TB
     Visitors["Visitors, players and bidders"] --> Entry["Redundant public ingress"]
-    PCP["Positronic Control Plane"] -. "Site policy" .-> Nucleus["Nucleus"]
+    PCP["Positronic Control Plane"] -. "Site policy" .-> Nebula["Nebula orchestration"]
     subgraph A["Machine A"]
         RouterA["Aperture"] --> SiteA["Site sandbox: replica 1"]
+        NA["Nucleus"] -. "Local lifecycle" .-> SiteA
     end
     subgraph B["Machine B"]
         RouterB["Aperture"] --> SiteB["Site sandbox: replica 2"]
+        NB["Nucleus"] -. "Local lifecycle" .-> SiteB
     end
     Entry --> RouterA
     Entry --> RouterB
     RouterA <-->|"Nebula private connectivity"| RouterB
-    Nucleus -. "Membership and endpoints" .-> RouterA
-    Nucleus -. "Membership and endpoints" .-> RouterB
+    Nebula -. "Placement" .-> NA
+    Nebula -. "Placement" .-> NB
     SiteA --> State["Tenant-scoped database connections"]
     SiteB --> State
 ```

@@ -15,7 +15,7 @@ Recorded: 2026-12-03.
 | D03 | Apache 2 and Nginx configuration compatibility | Migration preserves supported behavior with explicit coverage. |
 | D04 | High availability is native | Qualify public ingress, ready workloads, and required state across independent failure domains. |
 | D05 | Restore HMVC-style composition through Rust | Logical components can dispatch locally or remotely with explicit context. |
-| D06 | Native Nebula and Nucleus support | Use existing Parallax infrastructure roles; avoid a parallel orchestration stack. |
+| D06 | Native Nebula and Nucleus support | Nebula is the cluster orchestration and private connectivity layer. Nucleus is the per-device execution engine. |
 | D07 | Effortless autoscaling | Automate instance lifecycle within declared availability and capacity policy. |
 | D08 | Native sandbox isolation for every site | Static and compiled sites receive the same mandatory boundary. |
 | D09 | Broad runtime support | Include Laravel Rust, Laravel Go, Laravel PHP, WordPress, Magento and static sites. |
@@ -28,6 +28,7 @@ Recorded: 2026-12-03.
 | D16 | Support Valkey, YugabyteDB, FoundationDB, and Aerospike through named Laravel Rust connections | Select caching and coordination, SQL, transactional key-value, or NoSQL record storage by workload. Qualify durability and failover per binding. |
 | D17 | Apply the Parallax software provenance policy to Aperture | Review corporate control, governance, sponsors, transitive dependencies, and release infrastructure as part of component selection. [Policy and decision record](software-provenance.md) |
 | D18 | Provide autonomous load balancing with operator-selectable modes and live server status | Round robin and least connections select backends from current readiness, capacity, and optional Nucleus membership. The administration listener shows which server actually answered each dispatch. [Demo and evidence](load-balancing.md) |
+| D19 | Use eligible phones and laptops for burst capacity | Private work on devices outside the site owner’s trust boundary requires an approved hardware-protected guest and independent authorization before key release. [Mixed-trust deployment](trusted-core-and-burst.md) |
 
 ## Proposed defaults
 
@@ -43,6 +44,7 @@ Recorded: 2026-12-03.
 | P08 | Durable fencing for stateful ownership | Prevent stale owners from committing bids or authoritative state. |
 | P09 | Component HMVC is opt-in | Existing applications need not be rewritten for basic hosting. |
 | P10 | Work in small conformance profiles | Establish measurable compatibility before broad claims. |
+| P11 | Three trusted voting nodes across independent failure domains | Retain a majority after one loss. Size the surviving core for essential service with all burst devices offline. [Qualification](trusted-core-and-burst.md#evidence-and-acceptance) |
 
 ## Open decisions
 

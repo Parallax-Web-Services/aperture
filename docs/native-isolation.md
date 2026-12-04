@@ -21,11 +21,11 @@ Linux is the proposed first supported sandbox backend. Docker and Kubernetes are
 | Component | Responsibility |
 | --- | --- |
 | Positronic Control Plane | Express site policy, authorized resources, and permitted capabilities. |
-| Nucleus | Enroll trusted machines, place workloads, and manage instance lifecycle. |
+| Nucleus | Enroll machines, report local capacity and enforce the local instance lifecycle. |
 | Privileged sandbox launcher | Perform a narrow, validated set of host operations needed to establish isolation. |
 | Aperture gateway | Route authorized traffic to ready instances; enforce connection and request budgets. |
 | Site sandbox | Execute the site's processes and serve its files using only granted resources. |
-| Nebula | Carry authorized private traffic between machines. Network reachability does not itself grant application access. |
+| Nebula | Place authorized workloads, reconcile capacity and carry private traffic between machines. |
 
 The gateway and application workers run without host administration privileges. A compromise of the public request handler must not expose an arbitrary command-execution interface to the launcher.
 
@@ -95,6 +95,6 @@ HMVC calls inside one sandbox may use direct execution. Calls across sandbox bou
 | Lifecycle cleanup | Crashes and partial startup failures leave no routable orphan, reusable secret, or uncontrolled descendant process. |
 | Policy enforcement | A configuration change cannot expand privileges beyond the site's authorized policy. |
 
-These tests define the initial boundary; they do not establish immunity from kernel vulnerabilities. Native sandboxes share a host kernel. Workloads requiring a stronger trust boundary need a separately selected isolation profile before admission.
+These tests define the initial boundary; they do not establish immunity from kernel vulnerabilities. Native sandboxes share a host kernel. The proposed confidential VM profile protects private execution on eligible owner-controlled devices and requires independent attestation before key release. [Mixed-trust deployment](trusted-core-and-burst.md)
 
 Related: [architecture](architecture.md), [HA and autoscaling](high-availability-and-autoscaling.md), [testing](testing-and-acceptance.md), [decisions](decisions.md).

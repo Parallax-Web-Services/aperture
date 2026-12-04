@@ -38,7 +38,7 @@ flowchart TB
     Events --> Edge
 ```
 
-Nucleus places instances and coordinates their lifecycle. A strongly consistent ownership mechanism issues an epoch or fencing token for a stateful owner. The authoritative state store must reject writes from superseded owners. Gateway routing and heartbeats alone cannot enforce this guarantee.
+Nebula places instances. Nucleus starts, observes and drains each instance locally. A strongly consistent ownership mechanism issues an epoch or fencing token for a stateful owner. The authoritative state store must reject writes from superseded owners. Gateway routing and heartbeats alone cannot enforce this guarantee.
 
 The lease/fencing backend remains an open engineering decision. A production bid writer must not be promoted from a potentially stale asynchronous standby without proving the required committed state is available. When safe ownership cannot be established, affected mutations stop rather than creating competing authorities.
 

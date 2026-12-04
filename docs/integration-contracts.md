@@ -24,12 +24,11 @@ The adapter needs the following capabilities; these do not prescribe RPC names o
 | Capability | Required result |
 | --- | --- |
 | Enroll/identify | Authenticated node identity and capabilities. |
-| List eligible placement | Authorized hosts, capacity, failure domains and supported isolation/runtime features. |
+| Report local capacity | Node inventory, resource pressure and available isolation backends. A confidential assignment also needs independent guest attestation. |
 | Start site instance | Idempotent operation creating an isolated instance of a specific immutable release. |
 | Observe lifecycle | Starting, warming, ready, draining, stopped or failed, with revision and reason. |
 | Publish membership | Authenticated endpoint records with bounded validity. |
 | Drain/stop | Exclude new work, wait within a deadline, then stop according to policy. |
-| Reconcile desired state | Converge replica counts and placement without duplicate start operations. |
 
 The gateway's health observations supplement membership. A published endpoint is not automatically ready. Local pressure, failed dependencies or an expired credential can make it ineligible immediately.
 
@@ -56,11 +55,11 @@ Validity is verified against authenticated control data and a clock-skew policy.
 
 ## Nebula adapter
 
-Nebula here is the Parallax connectivity layer. The required contract is authenticated peer reachability, endpoint resolution, connectivity observations and an explicit way to detect identity or trust changes.
+Nebula owns cluster orchestration and private connectivity. The proposed Aperture adapter needs an idempotent placement operation, capacity reservations, fault-domain and tenant eligibility checks, and reconciliation of desired replicas. Nucleus starts and observes the assigned instance locally. A confidential placement must bind independently verified guest identity to the authorized endpoint. [Nebula platform contract](https://github.com/Parallax-Web-Services/nucleus/blob/3da01eecab8caf2849823f50df1c9ef618ba7197/docs/NEBULA_PLATFORM.md) · [Trusted core and burst capacity](trusted-core-and-burst.md)
 
 Aperture should use an opaque endpoint reference until the transport adapter resolves it. It must validate the peer and authorized site/operation on the receiving side. A private address alone does not authorize cross-site calls. Timeouts and connection failures feed local endpoint eligibility without mutating the authoritative enrollment record.
 
-Discovery must not force all traffic through a central relay. The actual transport and any relay behavior remain an integration decision after inspecting Nebula's implementation.
+The verified relay transports Nucleus fabric traffic. Private application delivery needs its own authorized endpoint and a surviving transport path when one relay or ingress fails. [Verified relay path](load-balancing.md)
 
 ## Site policy sketch
 

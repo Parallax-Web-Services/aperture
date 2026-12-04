@@ -14,8 +14,8 @@ The same identity and policy model covers HTTP requests, WebSocket sessions and 
 | --- | --- | --- |
 | Aperture | HTTP/TLS serving, configuration behavior, endpoint selection, streaming, protocol adapters, HMVC dispatch and connection lifecycle | Does not execute arbitrary tenant code in the shared process. |
 | Aperture database connectivity | Named connections to Valkey, YugabyteDB, FoundationDB, and Aerospike. Planned tenant-scoped bindings specify replication, recovery, and the commit boundary for each workload. | Each store has its own failure and resource boundary. Business logic runs with the application authority. |
-| Nucleus | Node identity, enrollment, inventory, sandbox lifecycle, placement and desired replica counts | Does not adjudicate bids or game rules. |
-| Nebula | Private connectivity between enrolled machines | Connectivity alone does not grant site or operation authorization. |
+| Nucleus | Per-device execution, node identity, enrollment, inventory and local sandbox lifecycle | Reports local state and enforces the assigned workload boundary. |
+| Nebula | Cluster orchestration, placement, desired replica counts and private connectivity | Selects eligible capacity within the site owner's policy. |
 | Positronic Control Plane | Site-facing policy and management workflows | Is outside the request critical path. |
 | Site sandbox | Application processes, private filesystem view, secrets and resource budget | Exposes only declared endpoints and writable paths. |
 | Application authority | Business validation, state transitions, durable acceptance and domain event ordering | Receives authenticated context, not a guarantee that every retried request is new. |
@@ -30,7 +30,8 @@ flowchart TB
     Nginx["Nginx configuration"] --> NginxMode["Nginx semantics"]
     ApacheMode --> Engine["Aperture streaming engine"]
     NginxMode --> Engine
-    Nucleus["Nucleus membership and policy"] -.-> Engine
+    Nebula["Nebula placement"] -.-> Nucleus["Nucleus on each device"]
+    Nucleus -. "Membership and instance state" .-> Engine
     Engine --> Static["Static site sandbox"]
     Engine --> App["Application sandbox"]
     App --> Data["Tenant-scoped database binding"]
@@ -81,7 +82,7 @@ Host failure, process failure, stale membership, network partition, exhausted ca
 
 Nucleus supplies approved workload endpoints. Aperture combines those with current health observations. Existing routes can survive a management outage only within their explicit trust and validity policy. Write authorities stop accepting work when they lose valid ownership or the required durable-state guarantees.
 
-Machine-level availability requires independent hosts and an ingress path able to reach a survivor. Evaluate each workload across ingress, ready compute, required state, and external dependencies. Each database binding needs an engine-specific replication, recovery, and placement policy. After losing a WebSocket connection, the client reconnects and recovers application state. [Database connectivity and resilient state](in-memory-database.md)
+Machine-level availability requires independent hosts and an ingress path able to reach a survivor. Evaluate each workload across ingress, ready compute, required state, and external dependencies. The proposed three-node trusted core reserves enough baseline capacity to lose one node and all burst workers. Each database binding needs an engine-specific replication, recovery, and placement policy. After losing a WebSocket connection, the client reconnects and recovers application state. [Mixed-trust deployment](trusted-core-and-burst.md) · [Database connectivity and resilient state](in-memory-database.md)
 
 ## Initial scope
 

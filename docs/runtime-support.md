@@ -45,7 +45,7 @@ Use structured arguments rather than generating shell fragments from tenant inpu
 
 ## Native execution and isolation
 
-Nucleus coordinates workload identity, placement, and lifecycle through local agents. A host process supervisor can enforce restarts and resource controls; one authority must own each lifecycle transition to avoid competing restart loops. PARALLAX Nebula provides private connectivity for remote delivery. These are intended integration responsibilities, not claims about currently available APIs.
+Nebula owns placement and private connectivity. Nucleus manages identity and local instance lifecycle on the selected device. A host process supervisor can enforce restarts and resource controls under that local authority. [Integration contracts and status](integration-contracts.md)
 
 The gateway must not become a shared privileged filesystem reader for every tenant. Static delivery needs an isolated serving process or an equivalent demonstrably confined file-access mechanism. PHP workers and compiled applications receive only their own authorized files, secrets, endpoints, and resources. A process using a different UID is not, by itself, the complete isolation design.
 

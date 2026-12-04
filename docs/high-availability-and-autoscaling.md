@@ -6,9 +6,9 @@ Date: 2026-12-03
 
 ## Goal and ownership
 
-A site keeps a stable identity while its healthy instances change. Aperture uses that identity for public requests, HMVC dispatch, and live sessions. The website owner declares availability and resource policy; Nucleus manages capacity within that authorization.
+A site keeps a stable identity while its healthy instances change. Aperture uses that identity for public requests, HMVC dispatch, and live sessions. The website owner declares availability and resource policy. Nebula reserves and places capacity within that authorization.
 
-Aperture selects eligible destinations, measures readiness, protects request budgets, and reports demand. Nucleus owns membership, placement, sandbox lifecycle, and desired instance counts. Nebula carries private traffic. Positronic supplies management policy. Their exact APIs remain an integration task, not an existing capability claim.
+Aperture selects eligible destinations, measures readiness, protects request budgets, and reports demand. Nebula owns fleet placement, replica counts and private connectivity. Nucleus supplies membership, observed capacity and local sandbox lifecycle. Positronic supplies management policy. The mixed-trust proposal separates three trusted voters from temporary burst devices. [Deployment and failure domains](trusted-core-and-burst.md) · [Integration status](integration-contracts.md)
 
 The initial implementation should be ordinary supervised processes with native site isolation. A separate container orchestrator, sidecar mesh, or request-time AI decision is not required.
 
@@ -57,9 +57,9 @@ If minimum availability cannot be satisfied, expose a degraded state with its ca
 ```mermaid
 flowchart TB
     Serve["Ready instances serve traffic"] --> Observe["Measure per-site demand"]
-    Observe --> Evaluate{"Nucleus evaluates policy"}
+    Observe --> Evaluate{"Nebula evaluates policy"}
     Evaluate -->|"Scale up"| Place["Reserve authorized capacity"]
-    Place --> Start["Start sandboxed replica"]
+    Place --> Start["Nucleus starts local replica"]
     Start --> Check{"Ready and eligible?"}
     Check -->|"Yes"| Publish["Publish endpoint"]
     Publish --> Serve

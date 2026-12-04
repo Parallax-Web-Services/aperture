@@ -4,7 +4,7 @@
 
 Aperture is Parallax's distributed web server. Preserve the Apache → Aperture naming and the product direction in [README.md](README.md). Laravel Rust means the Rust framework, not an assumed PHP control application paired with an unrelated Rust service.
 
-Nebula refers to **Parallax's distributed connectivity layer**. Do not substitute the unrelated Slack-origin project based on the shared name. Nucleus supplies trusted compute membership and workload lifecycle. Verify their actual repositories and APIs before implementing an adapter.
+Nebula is **Parallax's cluster orchestration and private connectivity layer**. Do not substitute the unrelated Slack-origin project based on the shared name. Nucleus is the per-device execution engine for membership, inventory and local workload lifecycle. Verify their actual repositories and APIs before implementing an adapter.
 
 ## Start here
 
