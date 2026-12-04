@@ -10,12 +10,12 @@ from typing import Literal
 
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import StrictBool
-from typing_extensions import TypedDict
+from typing_extensions import NotRequired, TypedDict
 from zhql import parse
 
 
-PHRASEBOOK = {"add vhost": "clone", "for site": "with"}
-EXPECTED = "Expected 'add vhost <hostname> [for site <site>][, with certbot]'."
+PHRASEBOOK = {"add vhost": "clone", "bind vhost": "clone", "for site": "with", "to site": "with"}
+EXPECTED = "Expected 'add vhost <hostname> [for site <site>][, with certbot]' or 'bind vhost <hostname> to site <site>'."
 SLOTS = BoundedSemaphore(4)
 
 
@@ -25,10 +25,11 @@ class Registration(TypedDict):
     created: bool
     certbot_webroot: str
     certificate: Literal["not_requested", "certbot_succeeded"]
+    bound: NotRequired[bool]
 
 
 def apply_zhql(request: str) -> Registration:
-    """Apply 'add vhost <hostname> [for site <site>][, with certbot]'."""
+    """Apply 'add vhost <hostname> [for site <site>][, with certbot]' or 'bind vhost <hostname> to site <site>'."""
     if len(request) > 1024:
         raise ToolError("ZhQL request exceeds 1024 characters")
     result = parse(request, PHRASEBOOK)
@@ -39,31 +40,47 @@ def apply_zhql(request: str) -> Registration:
     if result.get("dialect") or not 1 <= len(clauses) <= 3:
         raise ToolError(EXPECTED)
     first = clauses[0]
-    if first["type"] != "clone" or [via["phrase"] for via in first.get("via", [])] != ["add vhost"]:
+    via = [entry["phrase"] for entry in first.get("via", [])]
+    if first["type"] != "clone" or via not in (["add vhost"], ["bind vhost"]):
         raise ToolError(EXPECTED)
+    binding = via == ["bind vhost"]
+    site_phrase = "to site" if binding else "for site"
     site, issue = None, False
     for clause in clauses[1:]:
         if clause["type"] != "with" or len(clause["items"]) != 1:
             raise ToolError(EXPECTED)
         value = clause["items"][0]
-        if clause.get("via") and clause["via"][0]["phrase"] == "for site" and site is None:
+        if [entry["phrase"] for entry in clause.get("via", [])] == [site_phrase] and site is None:
             site = value
-        elif not clause.get("via") and value.lower() == "certbot" and not issue:
+        elif not binding and not clause.get("via") and value.lower() == "certbot" and not issue:
             issue = True
         else:
             raise ToolError(EXPECTED)
+    if binding:
+        if site is None:
+            raise ToolError(EXPECTED)
+        return bind_vhost(first["ref"], site)
     return add_vhost(first["ref"], site, issue)
 
 
 def add_vhost(hostname: str, site: str | None = None, certbot: bool = False) -> Registration:
     """Register a DNS hostname for a configured site, or omit site to park it. Set certbot to request its certificate."""
+    return run_vhost("vhost:add", hostname, site, certbot)
+
+
+def bind_vhost(hostname: str, site: str) -> Registration:
+    """Bind an existing parked hostname to a ready site and retain its certificate and webroot."""
+    return run_vhost("vhost:bind", hostname, site, False)
+
+
+def run_vhost(subcommand: str, hostname: str, site: str | None, certbot: bool) -> Registration:
     if not 1 <= len(hostname) <= 254 or "\x00" in hostname:
         raise ToolError("Expected an exact ASCII DNS hostname")
     if not SLOTS.acquire(blocking=False):
         raise ToolError("Four vhost operations are already running")
     try:
         binary = os.environ.get("APERTURE_BIN", "aperture")
-        command = [binary, "vhost:add"]
+        command = [binary, subcommand]
         if site is not None:
             if not 1 <= len(site) <= 64 or "\x00" in site:
                 raise ToolError("Invalid site ID")
@@ -72,12 +89,12 @@ def add_vhost(hostname: str, site: str | None = None, certbot: bool = False) -> 
         try:
             registration = subprocess.run(command, capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL)
         except subprocess.TimeoutExpired as error:
-            raise ToolError("Registration timed out. Check the vhost before retrying.") from error
+            raise ToolError(f"{subcommand} timed out. Check the vhost before retrying.") from error
         except OSError as error:
             raise ToolError(f"Could not run Aperture: {error}") from error
         if registration.returncode:
             detail = (registration.stderr or registration.stdout).strip()
-            raise ToolError(detail or "Aperture rejected the registration")
+            raise ToolError(detail or f"Aperture rejected {subcommand}")
         result = json.loads(registration.stdout)
         result["certificate"] = "not_requested"
         if certbot:
@@ -115,6 +132,7 @@ def serve_mcp():
         return add_vhost(hostname, site, certbot)
 
     server.tool()(apply_zhql)
+    server.tool()(bind_vhost)
     server.run(transport="stdio")
 
 

@@ -1,5 +1,5 @@
 use std::error::Error;
-use std::net::SocketAddr;
+use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -26,8 +26,8 @@ pub(super) const IO_TIMEOUT: Duration = Duration::from_secs(3);
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct BackendTls {
-    server_name: String,
-    ca_file: PathBuf,
+    pub(super) server_name: String,
+    pub(super) ca_file: PathBuf,
 }
 
 pub(super) struct Target {
@@ -37,6 +37,14 @@ pub(super) struct Target {
 }
 
 impl Target {
+    pub fn loopback_admin(port: u16, tls: Option<BackendTls>) -> Result<Self, Failure> {
+        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+        let mut target = Self::new(address, tls)?;
+        // The loopback HTTP authority is independent of the name on the admin TLS certificate.
+        target.authority = address.to_string().parse()?;
+        Ok(target)
+    }
+
     pub fn new(address: SocketAddr, tls: Option<BackendTls>) -> Result<Self, Failure> {
         if address.port() == 0 || address.ip().is_unspecified() {
             return Err("a backend needs a specific address and nonzero port".into());

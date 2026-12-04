@@ -11,7 +11,7 @@ cargo build --locked
 export APERTURE_BIN="$PWD/target/debug/aperture"
 export APERTURE_VHOST_DIR="$(mktemp -d)"
 "$APERTURE_BIN" vhost:add shop.example.test
-APERTURE_STREAM_PORT=18080 "$APERTURE_BIN"
+APERTURE_STREAM_PORT=18080 APERTURE_ADMIN_PORT=18081 "$APERTURE_BIN"
 ```
 
 In a second terminal, send the hostname directly to the listener.
@@ -45,6 +45,19 @@ Point `APERTURE_BALANCER_CONFIG` at this file in both the gateway and operator e
 
 Registration checks that the site is declared. Runtime selection checks health, capacity and the configured membership policy on each request. Backends tagged with a site are exclusive to that site's hostnames. If every eligible backend for the site is unavailable, Aperture returns HTTP 503. Untagged backends continue serving the default pool. Provisioning site workers and their sandboxes is a separate lifecycle operation.
 
+## Activate a parked host
+
+Once the `shop` worker is ready on that gateway, bind the parked hostname from the operator environment. Use the same registry directory and the actual port from the gateway's `admin` startup line.
+
+```sh
+export APERTURE_ADMIN_PORT=18081
+"$APERTURE_BIN" vhost:bind shop.example.test --site shop
+```
+
+The operator checks the gateway's loopback administration listener. The gateway identifies its open registry directory and checks that at least one backend for the site passes its health, membership and capacity checks. An undeclared or unavailable site, an unreachable listener, or a different registry leaves the hostname parked. When administration uses TLS, set `APERTURE_ADMIN_CA_FILE` to the PEM trust anchor and `APERTURE_ADMIN_TLS_NAME` to the certificate's DNS name (default `localhost`). The connection always goes to `127.0.0.1`.
+
+A successful bind returns `bound: true`. The next request uses the site's pool. The hostname keeps its Certbot webroot, outstanding HTTP-01 challenges and serving certificate. Repeating the same bind returns `bound: false`, including after a lost response. A different site cannot claim an existing binding. Eligibility is checked again for each request, so a later worker outage can still produce HTTP 503.
+
 ## ZhQL and MCP
 
 Install the operator dependencies in a Python virtual environment. The ZhQL source pin requires read access to the Parallax repository. The tested Python version is 3.13.
@@ -54,6 +67,7 @@ python3 -m venv /tmp/aperture-operator
 /tmp/aperture-operator/bin/python -m pip install -r tools/requirements-vhosts.txt
 /tmp/aperture-operator/bin/python tools/vhosts.py zhql 'add vhost hello.example.test'
 /tmp/aperture-operator/bin/python tools/vhosts.py zhql 'add vhost store.example.test for site shop, with certbot'
+/tmp/aperture-operator/bin/python tools/vhosts.py zhql 'bind vhost hello.example.test to site shop'
 ```
 
 The second ZhQL example requests issuance using the Certbot configuration below. The `.test` names work with a local CA such as Pebble. For public issuance, substitute a domain you control. The phrasebook uses Parallax's ZhQL 0.3 parser and validates the entire request before registration. Unsupported clauses produce an error.
@@ -69,14 +83,15 @@ Configure an MCP client to launch the adapter over stdio. Substitute your checko
       "env": {
         "APERTURE_BIN": "/absolute/path/to/aperture/target/debug/aperture",
         "APERTURE_VHOST_DIR": "/absolute/path/to/vhosts",
-        "APERTURE_BALANCER_CONFIG": "/absolute/path/to/pool.json"
+        "APERTURE_BALANCER_CONFIG": "/absolute/path/to/pool.json",
+        "APERTURE_ADMIN_PORT": "18081"
       }
     }
   }
 }
 ```
 
-The client discovers `add_vhost(hostname, site?, certbot?)` and `apply_zhql(request)`. Certificate issuance defaults to off. `certbot_succeeded` means Certbot obtained or retained the certificate. A failed issuance reports the hostname already registered. A timeout leaves the issuance outcome open. Check the lineage before repeating the request.
+The client discovers `add_vhost(hostname, site?, certbot?)`, `bind_vhost(hostname, site)` and `apply_zhql(request)`. Certificate issuance is opt-in when adding a host. `certbot_succeeded` means Certbot obtained or retained the certificate. A failed issuance reports the hostname already registered. A timeout leaves the issuance outcome open. Check the lineage before repeating the request.
 
 ## Certbot issuance and renewal
 
@@ -103,4 +118,4 @@ Run these commands after building the binary and installing the operator depende
 PATH="/tmp/aperture-operator/bin:$PATH" /tmp/aperture-operator/bin/python tests/certbot_webroot.py -v
 ```
 
-The first suite covers MCP discovery and calls, concurrent registration, persistence, site routing, challenge isolation and SNI reload. The second issues and renews through a disposable Pebble CA, verifies the HTTPS response against its root, and checks that a new handshake sees the renewed serial. This profile covers exact names on a single gateway. Wildcard certificates, DNS-01, Apache/Nginx vhost import and cross-node distribution remain outside the tested profile.
+The first suite covers MCP discovery, concurrent registration and binding, live readiness checks, persistence, site routing, challenge isolation and SNI reload. The second issues a certificate for a parked host through a disposable Pebble CA. It verifies that MCP binding switches HTTPS to a sandboxed static worker with the same certificate serial and that Certbot renewal then serves a new serial for the same site. This profile covers exact names on a single gateway. Wildcard certificates, DNS-01, Apache/Nginx vhost import and cross-node distribution remain outside the tested profile.

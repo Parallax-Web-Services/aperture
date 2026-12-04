@@ -1,5 +1,6 @@
 """Issue and renew a vhost certificate with real Certbot and a local Pebble CA."""
 
+import asyncio
 import json
 import os
 import shutil
@@ -14,6 +15,9 @@ import urllib.request
 from contextlib import ExitStack
 from pathlib import Path
 
+from mcp import StdioServerParameters
+from mcp.client import Client
+from static_site import start_worker
 from streaming import stop_server
 from vhosts import OPERATOR, certificate, environment, gateway, line, tls_request
 
@@ -44,6 +48,16 @@ class CertbotWebroot(unittest.TestCase):
             live = config_dir / "live"
             live.mkdir(parents=True)
             env["APERTURE_CERTBOT_LIVE_DIR"] = str(live)
+            release = root / "release"
+            release.mkdir()
+            page = b"shop release one\n"
+            (release / "index.html").write_bytes(page)
+            origin = start_worker(stack, release)
+            pool = root / "pool.json"
+            pool.write_text(json.dumps({"mode": "round_robin", "backends": [
+                {"name": "shop-1", "site": "shop", "address": f"127.0.0.1:{origin}", "health_path": "/index.html"}
+            ]}))
+            env["APERTURE_BALANCER_CONFIG"] = str(pool)
             gateway_process, listeners = gateway(stack, env)
             directory_port, management, dns = ports(3)
             pebble_cert = certificate(root / "pebble", "localhost")
@@ -89,15 +103,27 @@ class CertbotWebroot(unittest.TestCase):
             self.assertEqual(issue.returncode, 0, issue.stderr)
             self.assertEqual(json.loads(issue.stdout)["certificate"], "certbot_succeeded")
             self.assertIn("certificates reloaded", line(gateway_process.stderr))
-            old, status, _ = tls_request(listeners["stream"], name, ca)
+            old, status, body = tls_request(listeners["stream"], name, ca)
             self.assertEqual(status, 200)
+            self.assertIn(b"is parked", body)
+
+            async def bind():
+                params = StdioServerParameters(command=sys.executable, args=[str(OPERATOR), "mcp"],
+                                              env={**env, "APERTURE_ADMIN_PORT": str(listeners["admin"])})
+                async with Client(params, read_timeout_seconds=10) as client:
+                    result = await client.call_tool("bind_vhost", {"hostname": name, "site": "shop"})
+                    self.assertFalse(result.is_error, result.content)
+                    self.assertTrue(result.structured_content["bound"])
+
+            asyncio.run(bind())
+            self.assertEqual(tls_request(listeners["stream"], name, ca), (old, 200, page))
             renewal = subprocess.run(["certbot", "renew", "--config", config, "--cert-name", name,
                                       "--force-renewal", "--no-random-sleep-on-renew"],
                                      env=env, capture_output=True, text=True, timeout=120)
             self.assertEqual(renewal.returncode, 0, renewal.stderr)
             self.assertIn("certificates reloaded", line(gateway_process.stderr))
-            new, status, _ = tls_request(listeners["stream"], name, ca)
-            self.assertEqual(status, 200)
+            new, status, body = tls_request(listeners["stream"], name, ca)
+            self.assertEqual((status, body), (200, page))
             self.assertNotEqual(new, old)
 
 

@@ -32,7 +32,7 @@ The local demo pairs real Parallax identities and carries a Nucleus member heart
 
 ### Virtual hosts, ZhQL and MCP
 
-Register a hostname for a configured site with `add vhost shop.example.test for site shop`. Omit the site to park the hostname, or append `, with certbot` to request its certificate. The native command and stdio MCP tools use the same persistent registry. Aperture serves HTTP-01 challenges and reloads renewed certificates by SNI. [Register a vhost and configure Certbot](docs/virtual-hosts.md)
+Park a hostname and issue its certificate with `add vhost shop.example.test, with certbot`. When the site's workers are ready, `bind vhost shop.example.test to site shop` routes the next request and retains the certificate. The native commands and stdio MCP tools use the same persistent registry. Aperture serves HTTP-01 challenges and reloads renewed certificates by SNI. [Register a vhost and configure Certbot](docs/virtual-hosts.md)
 
 ### Native database connectivity
 

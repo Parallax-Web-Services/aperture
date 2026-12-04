@@ -1,4 +1,4 @@
-//! Exact-name, parked vhosts. Only the operator and Certbot may write the registry.
+//! Exact-name vhost registrations and bindings. Only the operator and Certbot write the registry.
 
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -37,6 +37,8 @@ pub struct Registration {
     hostname: String,
     site: Option<String>,
     created: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bound: Option<bool>,
     certbot_webroot: PathBuf,
 }
 
@@ -65,6 +67,15 @@ pub fn hostname(input: &str) -> Option<String> {
 }
 
 impl Vhosts {
+    pub fn for_operator() -> io::Result<Self> {
+        Self::from_env()?.ok_or_else(|| io::Error::other("set APERTURE_VHOST_DIR to manage vhosts"))
+    }
+
+    pub fn identity(&self) -> io::Result<String> {
+        let metadata = self.directory.metadata()?;
+        Ok(format!("{:x}-{:x}", metadata.dev(), metadata.ino()))
+    }
+
     pub fn from_env() -> io::Result<Option<Self>> {
         let Some(path) = std::env::var_os("APERTURE_VHOST_DIR").map(PathBuf::from) else {
             return Ok(None);
@@ -132,6 +143,64 @@ impl Vhosts {
             hostname: name,
             site: site.map(str::to_owned),
             created,
+            bound: None,
+        })
+    }
+
+    pub async fn bind(&self, input: &str, site: &str) -> io::Result<Registration> {
+        let name = hostname(input)
+            .ok_or_else(|| io::Error::other("expected an exact ASCII DNS hostname"))?;
+        if !valid_site(site) {
+            return Err(io::Error::other("invalid site ID"));
+        }
+        let host = self.open_host(&name).map_err(|e| match e {
+            Errno::NOENT => io::Error::other("hostname is not registered"),
+            _ => e.into(),
+        })?;
+        let bound = match read_site(&host)? {
+            Some(current) if current == site => false,
+            Some(_) => {
+                return Err(io::Error::other(
+                    "hostname is already bound to a different site",
+                ));
+            }
+            None => {
+                let mut staged = tempfile::Builder::new()
+                    .prefix(".binding-")
+                    .permissions(std::fs::Permissions::from_mode(0o640))
+                    .tempfile_in(&self.path)?;
+                staged.write_all(site.as_bytes())?;
+                staged.as_file().sync_all()?;
+                balancer::readiness::check(self, site)
+                    .await
+                    .map_err(io::Error::other)?;
+                // Publish only the missing marker. The host directory is also Certbot's webroot.
+                match renameat_with(
+                    &*self.directory,
+                    staged.path().file_name().expect("temporary file name"),
+                    &host,
+                    "site",
+                    RenameFlags::NOREPLACE,
+                ) {
+                    Ok(()) => true,
+                    Err(Errno::EXIST) if read_site(&host)?.as_deref() == Some(site) => false,
+                    Err(Errno::EXIST) => {
+                        return Err(io::Error::other(
+                            "hostname is already bound to a different site",
+                        ));
+                    }
+                    Err(e) => return Err(e.into()),
+                }
+            }
+        };
+        host.sync_all()?;
+        self.directory.sync_all()?;
+        Ok(Registration {
+            certbot_webroot: self.path.join(&name),
+            hostname: name,
+            site: Some(site.to_owned()),
+            created: false,
+            bound: Some(bound),
         })
     }
 

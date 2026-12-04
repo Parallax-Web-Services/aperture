@@ -142,7 +142,7 @@ impl Balancer {
     }
 }
 
-pub(super) async fn page(State(pool): State<Arc<Balancer>>, request: Request) -> Response {
+pub(super) fn loopback_authority(request: &Request) -> bool {
     let authority = request.uri().authority().cloned().or_else(|| {
         request
             .headers()
@@ -152,7 +152,11 @@ pub(super) async fn page(State(pool): State<Arc<Balancer>>, request: Request) ->
             .parse::<Authority>()
             .ok()
     });
-    if !authority.is_some_and(|a| matches!(a.host(), "127.0.0.1" | "localhost" | "[::1]")) {
+    authority.is_some_and(|a| matches!(a.host(), "127.0.0.1" | "localhost" | "[::1]"))
+}
+
+pub(super) async fn page(State(pool): State<Arc<Balancer>>, request: Request) -> Response {
+    if !loopback_authority(&request) {
         return StatusCode::FORBIDDEN.into_response();
     }
     let report = pool.report();

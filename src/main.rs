@@ -42,6 +42,7 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
         .with_commands(|commands, _| {
             commands.add::<DatabasePing>();
             commands.add::<VhostAdd>();
+            commands.add::<VhostBind>();
         })
         .with_routing(|routing, _| {
             routing.health(HEALTH_PATH);
@@ -49,8 +50,14 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
         .try_create()?;
 
     match env::args_os().nth(1) {
-        Some(command) if command == "db:ping" || command == "vhost:add" => Ok(app.run()),
-        Some(_) => Err("Unknown command. Available commands are db:ping and vhost:add.".into()),
+        Some(command)
+            if command == "db:ping" || command == "vhost:add" || command == "vhost:bind" =>
+        {
+            Ok(app.run())
+        }
+        Some(_) => {
+            Err("Unknown command. Available commands are db:ping, vhost:add and vhost:bind.".into())
+        }
         None => {
             tokio::runtime::Runtime::new()?.block_on(serve(app))?;
             Ok(ExitCode::SUCCESS)
@@ -71,8 +78,7 @@ struct VhostAdd {
 #[laravel::console::command]
 impl VhostAdd {
     async fn handle(self, console: &mut Console) -> laravel::Result<()> {
-        let registry = Vhosts::from_env()?
-            .ok_or_else(|| io::Error::other("set APERTURE_VHOST_DIR to register a vhost"))?;
+        let registry = Vhosts::for_operator()?;
         if let Some(site) = &self.site {
             let pool = balancer::Balancer::from_env().map_err(io::Error::other)?;
             if !pool.has_site(site) {
@@ -84,6 +90,26 @@ impl VhostAdd {
         console.line(serde_json::to_string(
             &registry.add(&self.hostname, self.site.as_deref())?,
         )?);
+        Ok(())
+    }
+}
+
+/// Bind a previously parked hostname to an eligible site, preserving its Certbot lineage.
+#[derive(clap::Parser)]
+#[command(name = "vhost:bind")]
+struct VhostBind {
+    hostname: String,
+    #[arg(long)]
+    site: String,
+}
+
+#[laravel::console::command]
+impl VhostBind {
+    async fn handle(self, console: &mut Console) -> laravel::Result<()> {
+        let result = Vhosts::for_operator()?
+            .bind(&self.hostname, &self.site)
+            .await?;
+        console.line(serde_json::to_string(&result)?);
         Ok(())
     }
 }
@@ -158,6 +184,10 @@ async fn serve(app: Application) -> Result<(), Box<dyn Error>> {
     })?;
     let admin = Router::new().route(HEALTH_PATH, get_service(app.into_router().into_service()));
     let (stream, admin) = balancer.routes(stream, admin, registry.as_ref());
+    let admin = match &registry {
+        Some(hosts) => admin.merge(balancer::readiness::route(balancer.clone(), hosts)?),
+        None => admin,
+    };
     let mut interrupt = signal(SignalKind::interrupt())?;
     let mut terminate = signal(SignalKind::terminate())?;
     let hangup = certbot

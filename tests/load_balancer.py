@@ -209,27 +209,35 @@ class BalancerTests(unittest.TestCase):
 
     def test_control_outage_expires_and_auth_denial_excludes_immediately(self):
         node, owner, fabric = "a"*64, "b"*64, "c"*64
-        origin, control = self.origin(), self.origin()
+        origin, shop, control = self.origin(), self.origin(), self.origin()
         def live():
             now = int(time.time()*1000)
             return 200, {"schema_version":1, "fabric_id":fabric, "local_node_id":owner, "collected_at_ms":now, "nodes":[
                 {"node_id":node,"kind":"peer","status":"online","last_seen_ms":now},
                 {"node_id":owner,"kind":"local","status":"online","last_seen_ms":now}]}
         control.view = live
-        self.gateway([self.backend(origin, "worker", node_id=node)], nucleus={"map_address": f"127.0.0.1:{control.server_port}",
-            "token_env":"APERTURE_TEST_MAP_TOKEN","fabric_id":fabric,"viewer_node_id":owner})
-        eventually(lambda: self.report()["backends"][0]["membership"] == "online")
+        registry = self.directory / "vhosts"
+        registry.mkdir()
+        with patch.dict(os.environ, {"APERTURE_VHOST_DIR": str(registry)}):
+            self.gateway([self.backend(origin, "worker", node_id=node),
+                          self.backend(shop, "shop-worker", node_id=node, site="shop")],
+                         nucleus={"map_address": f"127.0.0.1:{control.server_port}", "token_env": "APERTURE_TEST_MAP_TOKEN",
+                                  "fabric_id": fabric, "viewer_node_id": owner})
+        readiness = "/_aperture/sites/shop/ready"
+        eventually(lambda: call(self.admin, "HEAD", readiness)[0] == 204)
         control.view = lambda: (503, {})
         previous = control.reads
         eventually(lambda: control.reads > previous)
         self.assertEqual(call(self.stream, "GET", "/")[0], 200)
         eventually(lambda: self.report()["backends"][0]["membership"] == "expired")
         self.assertEqual(call(self.stream, "GET", "/")[0], 503)
+        self.assertEqual(call(self.admin, "HEAD", readiness)[0], 503)
         control.view = live
         eventually(lambda: self.report()["backends"][0]["membership"] == "online")
         control.view = lambda: (401, {})
         eventually(lambda: self.report()["backends"][0]["membership"] == "unverified", seconds=3)
         self.assertEqual(call(self.stream, "GET", "/")[0], 503)
+        self.assertEqual(call(self.admin, "HEAD", readiness)[0], 503)
 
 
 if __name__ == "__main__":
