@@ -128,7 +128,7 @@ The same Aperture application runs on each gateway host. It keeps administration
 
 ## Site-hosting milestones
 
-Static and Laravel PHP sites now run side by side in separate worker sandboxes. The next availability proof is to replace one of two instances of the *same* site during traffic. Aggregate resource admission, configuration rollback and independent-host failover also need qualification.
+Static and Laravel PHP sites run side by side in separate worker sandboxes. A single gateway can drain and replace one of two PHP workers for the same HTTPS site. The rollout test checks every response and counts POST executions inside each sandbox. Aggregate resource admission, configuration rollback and independent-host failover still need qualification. [PHP worker replacement](docs/php-fpm.md#replace-one-of-two-php-workers)
 
 ## Compatibility promise
 

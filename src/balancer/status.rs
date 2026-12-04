@@ -235,7 +235,7 @@ impl Report<'_> {
         for s in &self.backends {
             let class = match s.routing {
                 "available" => "routing up",
-                "saturated" => "routing busy",
+                "saturated" | "draining" => "routing busy",
                 _ => "routing down",
             };
             let last = match (s.last_status, s.last_reply_ms_ago) {

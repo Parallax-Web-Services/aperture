@@ -39,6 +39,16 @@ The HTTPS transport check uses a temporary CA and the existing Python protocol t
 python3 tests/php_fpm_tls.py -v
 ```
 
+## Replace one of two PHP workers
+
+With the PHP fixture built, run the rollout test in the vhost operator environment. Set `APERTURE_TEST_BWRAP` to the same executable used by the PHP demo. [Operator environment](virtual-hosts.md#zhql-and-mcp)
+
+```sh
+/tmp/aperture-operator/bin/python tests/worker_drain.py -v
+```
+
+The test sends continuous GETs and uniquely identified POSTs to one HTTPS hostname. It holds a POST open on the retiring worker, drains that worker, then stops and replaces it on the same socket. It verifies that the survivor takes new requests, the in-flight POST completes, the certificate stays the same, and the replacement serves only after readmission. The disposable Laravel route records each POST execution in private sandbox storage. The test compares those application records with the requests sent over all three sandbox lifetimes and reports the observed counts. [Rollout test](../tests/worker_drain.py) · [Worker commands](load-balancing.md#drain-and-replace-a-worker)
+
 ## Configure a PHP origin
 
 Create an operator-owned directory with mode 0700 for the socket. Start the launcher with a release containing `public/index.php`, `vendor/autoload.php`, `storage/`, and `bootstrap/cache/`. Keep its process running. On the reference host, append the same `--bwrap` option used above.

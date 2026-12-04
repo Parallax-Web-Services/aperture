@@ -3,6 +3,7 @@ mod fastcgi;
 pub(super) mod readiness;
 mod status;
 mod upstream;
+pub(super) mod worker;
 
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::fs::File;
@@ -133,6 +134,8 @@ impl BackendTarget {
 
 #[derive(Default)]
 struct Counters {
+    /// Odd revisions hold this worker out of routing until the matching resume.
+    admission_revision: u64,
     checked: Option<(Instant, bool)>,
     active: usize,
     answered: u64,
@@ -368,8 +371,13 @@ impl Balancer {
                     let pool = pool.clone();
                     probes.spawn(async move {
                         let backend = &pool.backends[index];
+                        let revision = pool.lock().servers[index].admission_revision;
                         let healthy = backend.target.ready(&backend.probe).await;
-                        pool.lock().servers[index].checked = Some((Instant::now(), healthy));
+                        let mut state = pool.lock();
+                        let server = &mut state.servers[index];
+                        if server.admission_revision == revision {
+                            server.checked = Some((Instant::now(), healthy));
+                        }
                     });
                 }
                 while !probes.is_empty() {
@@ -400,7 +408,14 @@ impl Balancer {
     }
 
     fn routing(&self, state: &Traffic, i: usize, now: Instant) -> &'static str {
-        if self.health(state, i, now) != "ready"
+        let server = &state.servers[i];
+        if server.admission_revision % 2 == 1 {
+            if server.active == 0 {
+                "drained"
+            } else {
+                "draining"
+            }
+        } else if self.health(state, i, now) != "ready"
             || !matches!(self.membership(state, i, now), "online" | "configured")
         {
             "excluded"

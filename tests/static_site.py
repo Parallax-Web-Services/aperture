@@ -27,8 +27,8 @@ def fetch(port, path, method="GET", headers=None):
         return response.status, dict((k.lower(), v) for k, v in response.getheaders()), response.read()
 
 
-def wait_for(check, message):
-    deadline = time.monotonic() + 8
+def wait_for(check, message, timeout=8):
+    deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         try:
             if check():

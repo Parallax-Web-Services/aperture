@@ -54,6 +54,34 @@ Point `APERTURE_BALANCER_CONFIG` at an operator-managed JSON file and restart Ap
 - A pool supports up to 32 backends with 1–64 concurrent application requests per backend. Exhausted or unavailable capacity returns 503. A failed upstream exchange returns 502 unless the request exceeded its body limit. Aperture makes one upstream attempt per request. An interrupted write can have committed.
 - The current profile limits request bodies to 1 MiB, upstream connection and response-header acquisition to three seconds, and connection lifetime to 15 seconds. It preserves the request path, query, and body bytes, removes hop-by-hop headers, sets the Host for HTTP origins, and discards untrusted forwarding headers. CONNECT, protocol upgrades, general WebSocket forwarding, and Apache configuration parsing remain outside this profile.
 
+## Drain and replace a worker
+
+On Linux, set `APERTURE_WORKER_CONTROL_DIR` in the gateway and operator environments. Use a dedicated absolute directory owned by the gateway user. Keep it on a persistent local filesystem outside the site sandboxes. For example, prepare the directory before starting the gateway.
+
+```sh
+export APERTURE_WORKER_CONTROL_DIR="$HOME/.local/state/aperture/gateway-a/workers"
+install -d -m 700 "$APERTURE_WORKER_CONTROL_DIR"
+```
+
+The gateway takes an exclusive lock on the directory, restores each configured worker's admission revision and listens on a private Unix socket. Run the following under the same operating-system account. Use the backend name from the pool configuration.
+
+```sh
+target/debug/aperture worker status alpha
+target/debug/aperture worker drain alpha --timeout 15
+```
+
+A new drain requires another eligible backend belonging to the same site. The gateway then closes admission to `alpha` under the same lock used to assign requests. Server status shows `draining` while previously assigned requests are active and `drained` when their responses finish or the clients disconnect. A successful drain prints JSON including `routing: "drained"`, `active: 0` and the worker's `revision`. The gateway persists the hold across restart.
+
+After a successful drain, stop the old process and start its replacement at the configured address or Unix socket. Pass the returned revision to resume. For example, if the drain returned revision 1, run the following command.
+
+```sh
+target/debug/aperture worker resume alpha --revision 1 --timeout 30
+```
+
+The replacement needs a successful probe started after resume and valid configured membership before serving. The resume command reports success once it observes admission. Each command waits 15 seconds by default and accepts `--timeout` from 1 to 120 seconds. A timeout returns a failure status. A draining worker stays excluded, and a resumed worker can become eligible later. Check `worker status` after a timeout or lost reply. Repeating a transition with its original revision is idempotent. A stale revision cannot reopen a later drain.
+
+This operation coordinates one gateway. Remaining capacity and application-level write outcomes still depend on the serving workers. The gateway makes one upstream attempt for a POST, including when the client disconnects.
+
 ## Read server status
 
 Open `/server-status` on the administration port using a loopback hostname. The HTML page refreshes every three seconds. Use `/server-status?auto` for plain text or `/server-status?format=json` for a structured snapshot. The health route remains `/healthz`. [Apache mod_status reference](https://httpd.apache.org/docs/2.4/mod/mod_status.html)

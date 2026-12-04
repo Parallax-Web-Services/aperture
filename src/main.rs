@@ -43,6 +43,7 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
             commands.add::<DatabasePing>();
             commands.add::<VhostAdd>();
             commands.add::<VhostBind>();
+            commands.add::<balancer::worker::WorkerCommand>();
         })
         .with_routing(|routing, _| {
             routing.health(HEALTH_PATH);
@@ -51,13 +52,16 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
 
     match env::args_os().nth(1) {
         Some(command)
-            if command == "db:ping" || command == "vhost:add" || command == "vhost:bind" =>
+            if ["db:ping", "vhost:add", "vhost:bind", "worker"]
+                .iter()
+                .any(|name| command == *name) =>
         {
             Ok(app.run())
         }
-        Some(_) => {
-            Err("Unknown command. Available commands are db:ping, vhost:add and vhost:bind.".into())
-        }
+        Some(_) => Err(
+            "Unknown command. Available commands are db:ping, vhost:add, vhost:bind and worker."
+                .into(),
+        ),
         None => {
             tokio::runtime::Runtime::new()?.block_on(serve(app))?;
             Ok(ExitCode::SUCCESS)
@@ -142,6 +146,7 @@ async fn serve(app: Application) -> Result<(), Box<dyn Error>> {
     let stream_port = port("APERTURE_STREAM_PORT")?;
     let admin_port = port("APERTURE_ADMIN_PORT")?;
     let balancer = balancer::Balancer::from_env().map_err(|error| error.to_string())?;
+    let worker_control = balancer::worker::Control::open(&balancer)?;
     let loopback = IpAddr::V4(Ipv4Addr::LOCALHOST);
     let stream_ip = match env::var("APERTURE_STREAM_BIND") {
         Ok(value) => value
@@ -206,6 +211,7 @@ async fn serve(app: Application) -> Result<(), Box<dyn Error>> {
     }
 
     tokio::try_join!(
+        balancer::worker::serve(worker_control, balancer.clone(), shutdown.clone()),
         stream_listener.serve(stream, shutdown.clone()),
         admin_listener.serve(admin, shutdown.clone()),
         async {
