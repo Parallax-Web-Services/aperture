@@ -2,6 +2,8 @@
 
 **Proposed topology.** Run the site's minimum service on three independently placed trusted nodes. Let enrolled phones, laptops and other devices contribute temporary capacity. Size the trusted nodes so that any two can serve the site's essential workload even if the entire burst fleet disconnects.
 
+The project review identifies a runtime and key broker for Linux workers, a standalone launcher candidate and the device permissions required for an Android pilot. [Confidential computing projects for burst workers](confidential-computing-projects.md)
+
 ## Where work runs
 
 Nebula is Parallax's cluster orchestration and private connectivity layer. It selects machines and reconciles the desired replicas. Nucleus is the per-device execution engine. It reports local resources and manages a workload's local lifecycle. Aperture serves HTTP, terminates TLS at an authorized endpoint and routes to ready site instances. Docker can supply an application image. Nebula's managed Kubernetes profile is one way to schedule it. On a device the tenant does not control, only an execution environment approved by the tenant can receive private workloads. The existing Nebula platform contract also constrains placement to the owner’s authorized pool. [Nebula platform contract](https://github.com/Parallax-Web-Services/nucleus/blob/3da01eecab8caf2849823f50df1c9ef618ba7197/docs/NEBULA_PLATFORM.md) · [Confidential Containers architecture](https://confidentialcontainers.org/docs/architecture/design-overview/)
