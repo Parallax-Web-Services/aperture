@@ -203,12 +203,15 @@ name = "aperture"
 version = "0.1.0"
 dependencies = [
  "aerospike",
+ "async-stream",
  "bytes",
  "foundationdb",
+ "futures-core",
  "h3",
  "h3-quinn",
  "http-body",
  "http-body-util",
+ "httparse",
  "httpdate",
  "hyper",
  "hyper-util",

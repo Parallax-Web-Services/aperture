@@ -11,13 +11,16 @@ foundationdb = ["dep:foundationdb"]
 
 [dependencies]
 aerospike = { version = "=3.0.0", default-features = false, features = ["async", "rt-tokio", "tls"] }
+async-stream = "=0.3.6"
 bytes = "=1.12.2"
+futures-core = "=0.3.34"
 foundationdb = { git = "https://github.com/foundationdb-rs/foundationdb-rs", rev = "c5076331d5e535d74f9f493bcad62671097532ff", optional = true, default-features = false, features = ["fdb-7_4", "embedded-fdb-include"] }
 h3 = "=0.0.8"
 h3-quinn = "=0.0.10"
 http-body = "=1.1.0"
 http-body-util = "=0.1.5"
 httpdate = "=1.0.3"
+httparse = "=1.10.1"
 hyper = { version = "=1.11.1", features = ["client", "http1", "http2", "server"] }
 hyper-util = { version = "=0.1.21", features = ["server-auto", "service", "tokio"] }
 laravel-rust = { version = "=0.1.5", default-features = false }
@@ -31,7 +34,7 @@ serde_json = "=1.0.154"
 sqlx = { version = "=0.9.0", default-features = false, features = ["postgres", "runtime-tokio", "tls-rustls-ring"] }
 thiserror = "=2.0.21"
 tempfile = "=3.27.0"
-tokio = { version = "=1.53.2", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio = { version = "=1.53.2", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring", "tls12"] }
 tokio-util = { version = "=0.7.20", features = ["io"] }
 tower = { version = "=0.5.3", features = ["util"] }

@@ -6,7 +6,7 @@
 
 **Accepted direction:** Aperture serves static sites, Laravel Rust, Laravel Go, Laravel PHP, WordPress and Magento applications. Every site has an operating-system isolation boundary, including static sites and compiled applications. High availability, scaling, HMVC composition, and persistent connections are native concerns. Docker and Kubernetes are not deployment prerequisites; optional packaging adapters may be added later.
 
-This is a support design, not a list of working adapters. Runtime manifests, process supervision details, and readiness protocols below are proposed. No integration endpoint or command-line interface is established here.
+The [static site worker](static-sites.md) and [Laravel PHP-FPM proof](php-fpm.md) document the executable profiles and their evidence. The broader runtime manifests, supervision and readiness protocols below are proposals.
 
 ## Separate server implementation from hosted runtime
 

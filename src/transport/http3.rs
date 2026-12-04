@@ -55,7 +55,7 @@ pub(super) async fn serve(
             _ = requests.join_next(), if !requests.is_empty() => {}
             resolver = connection.accept(), if requests.len() < MAX_STREAMS as usize => {
                 let Some(resolver) = resolver? else { break };
-                requests.spawn(serve_request(resolver, router.clone()));
+                requests.spawn(serve_request(resolver, router.clone(), quic.remote_address()));
             }
         }
     }
@@ -71,11 +71,13 @@ pub(super) async fn serve(
 async fn serve_request(
     resolver: RequestResolver<h3_quinn::Connection, Bytes>,
     router: Router,
+    peer: std::net::SocketAddr,
 ) -> Result<(), StreamError> {
     let Ok(request) = timeout(HEADER_TIMEOUT, resolver.resolve_request()).await else {
         return Ok(());
     };
-    let (request, stream) = request?;
+    let (mut request, stream) = request?;
+    request.extensions_mut().insert(super::ClientAddress(peer));
     let (mut send, mut receive) = stream.split();
     let Ok(remaining) = content_length(request.headers()) else {
         send.stop_stream(Code::H3_MESSAGE_ERROR);

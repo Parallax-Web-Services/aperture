@@ -60,7 +60,7 @@ def start_worker(stack, public):
     raise AssertionError("Static sandbox did not start: " + log.read().decode())
 
 
-def start_apache(stack, directory, public):
+def start_apache(stack, directory, public, *, extra_config="", readiness_path="/index.html"):
     binary = "/usr/sbin/apache2"
     version = subprocess.check_output([binary, "-v"], text=True)
     if "Apache/2.4.52 (Ubuntu)" not in version:
@@ -112,11 +112,12 @@ DocumentRoot "{public}"
 <DirectoryMatch "/\\.">
     Require all denied
 </DirectoryMatch>
+{extra_config}
 """)
     subprocess.run([binary, "-t", "-f", config], check=True, capture_output=True)
     proc = stack.enter_context(subprocess.Popen([binary, "-X", "-f", config]))
     stack.callback(stop_server, proc)
-    wait_for(lambda: fetch(port, "/index.html")[0] == 200, "Apache reference failed to serve the release")
+    wait_for(lambda: fetch(port, readiness_path)[0] == 200, "Apache reference failed to serve the release")
     return port
 
 

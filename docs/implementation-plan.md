@@ -2,7 +2,7 @@
 
 Status: proposed initial sequence, 2026-12-03. The [M0 streaming spike](m0-streaming.md) records the first implemented work package and its evidence.
 
-The [load-balancing demo](load-balancing.md) exercises single-host routing, real Nucleus membership over a Nebula relay, and revocation. The [static site worker](static-sites.md) serves a read-only release through the gateway and has a differential fixture against Ubuntu Apache 2.4.52. The next site-hosting package is a separate PHP-FPM sandbox and an Apache comparison for a Laravel front controller. Production resource admission, configuration reload, and independent-host failover still need qualification.
+The [load-balancing demo](load-balancing.md) exercises single-host routing, real Nucleus membership over a Nebula relay, and revocation. The [static site worker](static-sites.md) and [Laravel PHP-FPM worker](php-fpm.md) each serve a read-only release and have differential fixtures against Ubuntu Apache 2.4.52. Stopping and replacing the PHP sandbox leaves a separately routed static site available. Same-site replica replacement under traffic, production resource admission, configuration rollback, and independent-host failover still need qualification.
 
 ## Delivery principle
 

@@ -98,7 +98,7 @@ impl Balancer {
                 let s = &state.servers[i];
                 Server {
                     name: &b.name,
-                    address: b.target.address.to_string(),
+                    address: b.target.address(),
                     node_id: b.node.as_deref(),
                     membership: self.membership(&state, i, now),
                     health: self.health(&state, i, now),
@@ -245,7 +245,13 @@ impl Report<'_> {
                 (Some(code), Some(ms)) => format!("HTTP {code} · {}s ago", ms / 1000),
                 _ => "—".into(),
             };
-            write!(out, "<tr><th>{}<small>{}</small>", s.name, s.address).unwrap();
+            write!(
+                out,
+                "<tr><th>{}<small>{}</small>",
+                s.name,
+                escape(&s.address)
+            )
+            .unwrap();
             if let Some(node) = s.node_id {
                 write!(out, "<small title='{node}'>node {}</small>", &node[..12]).unwrap();
             }

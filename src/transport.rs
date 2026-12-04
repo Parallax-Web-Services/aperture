@@ -43,6 +43,9 @@ pub struct TlsConfig {
 #[derive(Clone)]
 pub struct TlsServerName(pub Option<String>);
 
+#[derive(Clone, Copy)]
+pub struct ClientAddress(pub std::net::SocketAddr);
+
 pub fn configured_key() -> Result<Option<Arc<CertifiedKey>>, Box<dyn Error>> {
     let (cert, key) = match (
         env::var_os("APERTURE_TLS_CERT"),
@@ -212,6 +215,8 @@ async fn serve_tcp(
     router: Router,
     mut shutdown: watch::Receiver<()>,
 ) {
+    let Ok(peer) = socket.peer_addr() else { return };
+    let router = router.layer(laravel::axum::Extension(ClientAddress(peer)));
     let mut http = auto::Builder::new(TokioExecutor::new());
     http.http1()
         .timer(TokioTimer::new())

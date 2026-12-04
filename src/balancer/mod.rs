@@ -1,4 +1,5 @@
 mod fabric;
+mod fastcgi;
 pub(super) mod readiness;
 mod status;
 mod upstream;
@@ -7,6 +8,7 @@ use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::fs::File;
 use std::io::Read;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Context, Poll};
@@ -14,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use http_body::{Body as HttpBody, Frame, SizeHint};
-use http_body_util::Limited;
+use http_body_util::{BodyExt, Limited};
 use laravel::axum::{
     Router,
     body::Body,
@@ -60,7 +62,8 @@ fn default_limit() -> usize {
 struct BackendConfig {
     name: String,
     site: Option<String>,
-    address: SocketAddr,
+    address: Option<SocketAddr>,
+    php_fpm_socket: Option<PathBuf>,
     tls: Option<upstream::BackendTls>,
     #[serde(default = "health_path")]
     health_path: String,
@@ -73,9 +76,59 @@ fn health_path() -> String {
 struct Backend {
     name: String,
     site: Option<String>,
-    target: Target,
+    target: BackendTarget,
     probe: Uri,
     node: Option<String>,
+}
+
+enum BackendTarget {
+    Http(Target),
+    Php(fastcgi::Endpoint),
+}
+
+impl BackendTarget {
+    fn address(&self) -> String {
+        match self {
+            Self::Http(target) => target.address.to_string(),
+            Self::Php(endpoint) => format!("unix:{}", endpoint.path().display()),
+        }
+    }
+
+    async fn send(&self, mut req: Request) -> Result<Response, Failure> {
+        match self {
+            Self::Http(target) => {
+                *req.uri_mut() = Uri::from(
+                    req.uri()
+                        .path_and_query()
+                        .cloned()
+                        .ok_or("missing request path")?,
+                );
+                *req.version_mut() = Version::HTTP_11;
+                req.extensions_mut().clear();
+                Ok(target.send(req).await?.map(Body::new))
+            }
+            Self::Php(endpoint) => endpoint.send(req).await,
+        }
+    }
+
+    async fn ready(&self, path: &Uri) -> bool {
+        let probe = Request::get(path.clone()).body(Body::empty()).unwrap();
+        let Ok(reply) = self.send(probe).await else {
+            return false;
+        };
+        if !reply.status().is_success() {
+            return false;
+        }
+        match self {
+            Self::Http(_) => true,
+            Self::Php(_) => tokio::time::timeout(
+                upstream::IO_TIMEOUT,
+                Limited::new(reply.into_body(), 8192).collect(),
+            )
+            .await
+            .is_ok_and(|result| result.is_ok()),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -165,6 +218,11 @@ impl Balancer {
         let mut addresses = HashSet::new();
         let mut backends = Vec::new();
         for entry in config.backends {
+            let target = match (entry.address, entry.php_fpm_socket, entry.tls) {
+                (Some(address), None, tls) => BackendTarget::Http(Target::new(address, tls)?),
+                (None, Some(path), None) => BackendTarget::Php(fastcgi::Endpoint::new(path)?),
+                _ => return Err("configure one HTTP address or one local PHP-FPM socket per backend; TLS applies to HTTP addresses".into()),
+            };
             if let Some(site) = &entry.site
                 && (!crate::vhost::valid_site(site)
                     || std::env::var_os("APERTURE_VHOST_DIR").is_none())
@@ -178,7 +236,7 @@ impl Balancer {
                     .bytes()
                     .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
                 || !names.insert(entry.name.clone())
-                || !addresses.insert(entry.address)
+                || !addresses.insert(target.address())
             {
                 return Err("invalid or duplicate backend name or address".into());
             }
@@ -201,7 +259,7 @@ impl Balancer {
             backends.push(Backend {
                 name: entry.name,
                 site: entry.site,
-                target: Target::new(entry.address, entry.tls)?,
+                target,
                 probe,
                 node: entry.node_id,
             });
@@ -308,14 +366,7 @@ impl Balancer {
                     let pool = pool.clone();
                     probes.spawn(async move {
                         let backend = &pool.backends[index];
-                        let req = Request::get(backend.probe.clone())
-                            .body(Body::empty())
-                            .unwrap();
-                        let healthy = backend
-                            .target
-                            .send(req)
-                            .await
-                            .is_ok_and(|r| r.status().is_success());
+                        let healthy = backend.target.ready(&backend.probe).await;
                         pool.lock().servers[index].checked = Some((Instant::now(), healthy));
                     });
                 }
@@ -473,12 +524,9 @@ pub(super) async fn proxy_request(
     for name in forwarded {
         parts.headers.remove(name);
     }
-    let Some(path) = parts.uri.path_and_query().cloned() else {
+    if parts.uri.path_and_query().is_none() {
         return StatusCode::BAD_REQUEST.into_response();
-    };
-    parts.uri = Uri::from(path);
-    parts.version = Version::HTTP_11;
-    parts.extensions.clear();
+    }
     let req = Request::from_parts(parts, Body::new(Limited::new(body, super::MAX_BODY_BYTES)));
     let index = dispatch.index;
     let response = match pool.backends[index].target.send(req).await {
@@ -487,6 +535,9 @@ pub(super) async fn proxy_request(
             dispatch.outcome = "failed";
             let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(error.as_ref());
             while let Some(err) = cause {
+                if let Some(error) = err.downcast_ref::<fastcgi::ClientError>() {
+                    return error.0.into_response();
+                }
                 if err.is::<http_body_util::LengthLimitError>() {
                     return StatusCode::PAYLOAD_TOO_LARGE.into_response();
                 }
@@ -525,16 +576,16 @@ pub(super) async fn proxy_request(
 }
 
 struct ObservedBody {
-    inner: upstream::UpstreamBody,
+    inner: Body,
     dispatch: Dispatch,
 }
 impl HttpBody for ObservedBody {
     type Data = Bytes;
-    type Error = hyper::Error;
+    type Error = laravel::axum::Error;
     fn poll_frame(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
-    ) -> Poll<Option<Result<Frame<Bytes>, hyper::Error>>> {
+    ) -> Poll<Option<Result<Frame<Bytes>, Self::Error>>> {
         let frame = Pin::new(&mut self.inner).poll_frame(cx);
         match &frame {
             Poll::Ready(Some(Ok(frame))) => {

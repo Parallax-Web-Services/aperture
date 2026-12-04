@@ -23,6 +23,10 @@ Aperture serves HTTP/1.1, HTTP/2 and HTTP/3 over QUIC. Its data listener streams
 
 The Laravel Rust gateway can serve a static site through an isolated Rust worker. Each worker opens files inside one read-only public directory. The Apache 2.4.52 comparison exercises GET and HEAD, directory indexes, single byte ranges, cache validators, and access denials. [Run a static site](docs/static-sites.md)
 
+### Laravel PHP hosting
+
+Aperture serves a Laravel PHP application through a private PHP-FPM socket. The runnable proof compares the same requests through Aperture and Apache, including form fields, binary bodies, and chunked uploads. Stop the PHP worker and its hostname returns 503 while a neighboring static site stays available. The live status page shows the worker leave and rejoin rotation. [Run the PHP-FPM proof](docs/php-fpm.md)
+
 ### Load balancing and live server status
 
 Choose `round_robin` or `least_connections` in the backend pool configuration. Aperture automatically skips unhealthy, saturated, or unauthorized servers. The administration page at `/server-status` shows the backend serving each active request, recent replies, and per-server traffic. Plain text and JSON views are available.
@@ -45,7 +49,7 @@ Park a hostname and issue its certificate with `add vhost shop.example.test, wit
 
 Applications can select a default or request a connection by name. FoundationDB requires the `foundationdb` Cargo feature and the native client library. [Configure named connections](docs/in-memory-database.md#configure-named-connections) · [Software provenance policy and engine decisions](docs/software-provenance.md)
 
-Nucleus and Nebula form Parallax’s distributed private cloud. Nucleus manages trusted compute membership and workload lifecycle. Nebula supplies private connectivity. PHP hosting, broader Apache and Nginx compatibility, multi-host availability, storage qualification, and first-party video remain on the [implementation plan](docs/implementation-plan.md).
+Nucleus and Nebula form Parallax’s distributed private cloud. Nucleus manages trusted compute membership and workload lifecycle. Broader PHP application support, Apache and Nginx compatibility, multi-host availability, storage qualification, and first-party video remain on the [implementation plan](docs/implementation-plan.md).
 
 ## Run locally
 
@@ -122,11 +126,9 @@ The same Aperture application runs on each gateway host. It keeps administration
 | [References](docs/references.md) | Official technical sources and their limits. |
 | [Engineering handoff](AGENTS.md) | Working rules for contributors and coding agents. |
 
-## First site-hosting target
+## Site-hosting milestones
 
-The static fixture now runs through an isolated worker. The next target is a Laravel PHP fixture in its own PHP-FPM sandbox. Compare front-controller requests with Apache, enforce per-site resource budgets, and exercise instance replacement and configuration rollback.
-
-That establishes a real server, real application support and real isolation before distributed scaling is claimed. Native WebSocket transport and the multi-node control contracts are designed from the beginning and exercised in the following milestones.
+Static and Laravel PHP sites now run side by side in separate worker sandboxes. The next availability proof is to replace one of two instances of the *same* site during traffic. Aggregate resource admission, configuration rollback and independent-host failover also need qualification.
 
 ## Compatibility promise
 
