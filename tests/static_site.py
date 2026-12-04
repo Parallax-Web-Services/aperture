@@ -282,6 +282,16 @@ class StaticSiteTests(unittest.TestCase):
             self.assertEqual(fetch(gateway, "/guide/", headers=shop_host)[0], 404)
             self.assertEqual(fetch(gateway, "/", headers={"Host": "unregistered.example.test"})[0], 503)
 
+    def test_generated_error_html_preserves_method_and_range_headers(self):
+        browser = {"Accept": "text/html"}
+        status, headers, body = fetch(self.gateway, "/index.html", "POST", browser)
+        self.assertEqual((status, headers["allow"]), (405, "GET, HEAD"))
+        self.assertIn(b"Method Not Allowed", body)
+        status, headers, body = fetch(self.gateway, "/index.html", headers={**browser, "Range": "bytes=999999-"})
+        self.assertEqual(status, 416)
+        self.assertTrue(headers["content-range"].startswith("bytes */"))
+        self.assertIn(b"HTTP 416", body)
+
     @unittest.skipUnless(importlib.util.find_spec("aioquic") and importlib.util.find_spec("h2"),
                          "install the protocol test dependencies for the TLS transports")
     def test_static_ranges_over_http2_and_http3(self):

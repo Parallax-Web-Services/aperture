@@ -46,23 +46,25 @@ fn main() -> io::Result<()> {
 async fn serve(root: File, listener: TcpListener) -> io::Result<()> {
     let root = Arc::new(root);
     let file_jobs = Arc::new(Semaphore::new(MAX_CONNECTIONS));
-    let router = Router::new().fallback(move |req: Request| {
-        let root = root.clone();
-        let slot = file_jobs.clone().try_acquire_owned();
-        async move {
-            let Ok(slot) = slot else {
-                return StatusCode::SERVICE_UNAVAILABLE.into_response();
-            };
-            let (parts, _) = req.into_parts();
-            // A cancelled connection cannot free this slot while its lookup is still running.
-            tokio::task::spawn_blocking(move || {
-                let _slot = slot;
-                files::respond(&root, &parts)
-            })
-            .await
-            .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
-        }
-    });
+    let router = Router::new()
+        .fallback(move |req: Request| {
+            let root = root.clone();
+            let slot = file_jobs.clone().try_acquire_owned();
+            async move {
+                let Ok(slot) = slot else {
+                    return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                };
+                let (parts, _) = req.into_parts();
+                // A cancelled connection cannot free this slot while its lookup is still running.
+                tokio::task::spawn_blocking(move || {
+                    let _slot = slot;
+                    files::respond(&root, &parts)
+                })
+                .await
+                .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+            }
+        })
+        .layer(laravel::axum::middleware::from_fn(aperture::pages::errors));
     listener.set_nonblocking(true)?;
     let listener = tokio::net::TcpListener::from_std(listener)?;
     println!("static http://{}", listener.local_addr()?);

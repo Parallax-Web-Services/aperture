@@ -2,6 +2,7 @@ use std::fmt::Write;
 use std::sync::Arc;
 use std::time::Instant;
 
+use aperture::pages::{document, escape};
 use bytes::Bytes;
 use http_body::Frame;
 use http_body_util::BodyExt;
@@ -172,15 +173,6 @@ pub(super) async fn page(State(pool): State<Arc<Balancer>>, request: Request) ->
         .body(Body::from(content)).unwrap()
 }
 
-fn escape(value: &str) -> String {
-    value
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&#39;")
-}
-
 impl Report<'_> {
     fn mode_name(&self) -> &'static str {
         match self.mode {
@@ -207,7 +199,12 @@ impl Report<'_> {
     }
 
     fn html(&self) -> String {
-        let mut out = String::from(include_str!("status-header.html"));
+        let mut out = document(
+            "Server status",
+            include_str!("status-header.html"),
+            "<nav aria-label='Status formats'><a href='?auto'>Plain text</a><a href='?format=json'>JSON</a></nav>",
+        );
+        out.push_str("<main class='wrap status'><h1><span>Server status</span></h1>");
         let mode = match (self.backends.is_empty(), self.mode) {
             (true, _) => "Local serving",
             (_, Mode::RoundRobin) => "Round robin",
@@ -234,12 +231,12 @@ impl Report<'_> {
         if let Some(id) = self.fabric_id {
             write!(out, "<p class=meta>Nucleus fabric <code>{id}</code></p>").unwrap();
         }
-        out.push_str("<div class=scroll><table><thead><tr><th>Server / node</th><th>Routing</th><th>Membership</th><th>HTTP probe</th><th>Active / limit</th><th>Answered</th><th>Completed</th><th>Failed</th><th>Interrupted</th><th>Last reply</th></tr></thead><tbody>");
+        out.push_str("<div class=scroll role=region aria-label='Backend servers' tabindex=0><table><thead><tr><th>Server / node</th><th>Routing</th><th>Membership</th><th>HTTP probe</th><th>Active / limit</th><th>Answered</th><th>Completed</th><th>Failed</th><th>Interrupted</th><th>Last reply</th></tr></thead><tbody>");
         for s in &self.backends {
-            let class = if s.routing == "available" {
-                "up"
-            } else {
-                "down"
+            let class = match s.routing {
+                "available" => "routing up",
+                "saturated" => "routing busy",
+                _ => "routing down",
             };
             let last = match (s.last_status, s.last_reply_ms_ago) {
                 (Some(code), Some(ms)) => format!("HTTP {code} · {}s ago", ms / 1000),
@@ -266,7 +263,7 @@ impl Report<'_> {
             ("Active requests", &self.active, "No requests in flight."),
             ("Recent requests", &self.recent, "No requests recorded."),
         ] {
-            write!(out,"<section><h2>{heading}</h2><div class=scroll><table><thead><tr><th>Request</th><th>Server</th><th>Protocol</th><th>State</th><th>HTTP</th><th>Duration</th></tr></thead><tbody>").unwrap();
+            write!(out,"<section><h2>{heading}</h2><div class=scroll role=region aria-label='{heading}' tabindex=0><table><thead><tr><th>Request</th><th>Server</th><th>Protocol</th><th>State</th><th>HTTP</th><th>Duration</th></tr></thead><tbody>").unwrap();
             for a in entries {
                 let status = a.status.map_or_else(|| "—".into(), |n| n.to_string());
                 write!(out, "<tr><td><code>{} {}</code></td><td>{}</td><td>{}</td><td>{}</td><td>{status}</td><td>{} ms</td></tr>",

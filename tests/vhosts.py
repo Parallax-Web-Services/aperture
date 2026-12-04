@@ -134,6 +134,15 @@ class VirtualHosts(unittest.TestCase):
         asyncio.run(operate())
         headers = {"Host": "SHOP.Example.Test.:8000"}
         self.assertEqual(request(ports["stream"], "GET", "/", headers), (200, f"Aperture vhost {name} is parked.\n".encode()))
+        status, page = request(ports["stream"], "GET", "/", {**headers, "Accept": "text/html"})
+        self.assertEqual(status, 200)
+        self.assertIn(b"Hostname parked", page)
+        self.assertIn(name.encode(), page)
+        status, missing = request(ports["admin"], "GET", "/missing", {"Accept": "text/html"})
+        self.assertEqual(status, 404)
+        self.assertIn(b"HTTP 404", missing)
+        self.assertEqual(request(ports["stream"], "GET", CHALLENGE + "missing",
+                                 {**headers, "Accept": "text/html"}), (404, b""))
         self.assertEqual(request(ports["stream"], "HEAD", "/", headers), (200, b""))
         self.assertEqual(request(ports["stream"], "POST", STREAM_PATH, headers)[0], 404)
         self.assertEqual(request(ports["admin"], "GET", "/", headers)[0], 404)

@@ -321,10 +321,12 @@ impl Balancer {
             Some(hosts) => hosts.mount(stream, Some(self.clone())),
             None => stream,
         };
-        let stream = stream.layer(laravel::axum::middleware::from_fn_with_state(
-            self.clone(),
-            status::count_request,
-        ));
+        let stream = stream
+            .layer(laravel::axum::middleware::from_fn(aperture::pages::errors))
+            .layer(laravel::axum::middleware::from_fn_with_state(
+                self.clone(),
+                status::count_request,
+            ));
         (stream, admin)
     }
 
@@ -547,6 +549,9 @@ pub(super) async fn proxy_request(
         }
     };
     let (mut parts, body) = response.into_parts();
+    if parts.status.is_client_error() || parts.status.is_server_error() {
+        parts.extensions.insert(aperture::pages::OriginError);
+    }
     if parts.status == StatusCode::SWITCHING_PROTOCOLS
         || upstream::end_to_end(&mut parts.headers).is_err()
     {

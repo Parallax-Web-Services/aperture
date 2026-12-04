@@ -182,12 +182,15 @@ async fn serve(app: Application) -> Result<(), Box<dyn Error>> {
     app.boot().await.map_err(|error| {
         io::Error::other(format!("Laravel administration boot failed: {error}"))
     })?;
-    let admin = Router::new().route(HEALTH_PATH, get_service(app.into_router().into_service()));
+    let admin = Router::new()
+        .route(HEALTH_PATH, get_service(app.into_router().into_service()))
+        .route_layer(laravel::axum::middleware::from_fn(aperture::pages::health));
     let (stream, admin) = balancer.routes(stream, admin, registry.as_ref());
     let admin = match &registry {
         Some(hosts) => admin.merge(balancer::readiness::route(balancer.clone(), hosts)?),
         None => admin,
-    };
+    }
+    .layer(laravel::axum::middleware::from_fn(aperture::pages::errors));
     let mut interrupt = signal(SignalKind::interrupt())?;
     let mut terminate = signal(SignalKind::terminate())?;
     let hangup = certbot

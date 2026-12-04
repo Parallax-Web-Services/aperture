@@ -45,6 +45,17 @@ class Origin(BaseHTTPRequestHandler):
             self.send_response(204 if self.server.ready else 503)
             self.end_headers()
             return
+        if self.path in ("/custom-error", "/empty-error"):
+            body = b"<h1>Our shop is closed</h1>" if self.path == "/custom-error" else b""
+            self.send_response(503)
+            if body:
+                self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Retry-After", "7")
+            self.send_header("Vary", "Accept-Encoding")
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if self.path == "/api/v1/fabric":
             self.server.reads += 1
             assert self.headers["Authorization"] == "Bearer " + "d" * 64
@@ -131,6 +142,43 @@ class BalancerTests(unittest.TestCase):
         self.assertEqual((report["requests"], report["in_flight"], report["body_bytes"]), (1, 0, 8))
         self.assertEqual(call(self.admin, "GET", "/server-status", headers={"Host": "other.test"})[0], 403)
         self.assertEqual(call(self.stream, "GET", "/server-status")[0], 404)
+
+    def test_builtin_html_preserves_status_formats_and_application_errors(self):
+        origin = self.origin()
+        self.gateway([self.backend(origin, "shop-1")])
+        eventually(lambda: self.report()["backends"][0]["routing"] == "available")
+        browser = {"Accept": "text/html, */*;q=0.8"}
+        for path, body in [("/custom-error", b"<h1>Our shop is closed</h1>"), ("/empty-error", b"")]:
+            status, fields, payload = call(self.stream, "GET", path, headers=browser)
+            headers = {k.lower(): v for k, v in fields}
+            self.assertEqual((status, payload, headers["retry-after"], headers["vary"]),
+                             (503, body, "7", "Accept-Encoding"))
+        for query, mime, marker in [("", "text/html", b"shop-1"), ("?auto", "text/plain", b"Backend: shop-1"),
+                                    ("?format=json", "application/json", b'"name":"shop-1"')]:
+            status, fields, body = call(self.admin, "GET", "/server-status" + query, headers=browser)
+            headers = {k.lower(): v for k, v in fields}
+            self.assertEqual((status, headers["content-type"].split(";")[0], headers["cache-control"]),
+                             (200, mime, "no-store"))
+            self.assertIn(marker, body)
+        origin.ready = False
+        eventually(lambda: self.report()["backends"][0]["health"] == "down")
+        for port, path, code in [(self.stream, "/", 503), (self.admin, "/missing", 404)]:
+            status, fields, body = call(port, "GET", path, headers=browser)
+            self.assertEqual(status, code)
+            self.assertIn(f"HTTP {code}".encode(), body)
+            self.assertIn(b"<style>", body)
+            headers = {k.lower(): v for k, v in fields}
+            self.assertEqual(headers["vary"], "Accept")
+            head, fields, empty = call(port, "HEAD", path, headers=browser)
+            self.assertEqual((head, empty, dict((k.lower(), v) for k, v in fields)["content-length"]),
+                             (code, b"", str(len(body))))
+            for accept in ["*/*", "application/json", "application/json, text/html;q=0.2", "text/html;q=0"]:
+                status, _, payload = call(port, "GET", path, headers={"Accept": accept})
+                self.assertEqual((status, payload), (code, b""))
+        status, fields, body = call(self.admin, "GET", "/healthz", headers=browser)
+        self.assertEqual(status, 200)
+        self.assertIn("x-request-id", {k.lower() for k, _ in fields})
+        self.assertIn(b"Healthy", body)
 
     def test_raw_http_and_ambiguous_write_is_never_replayed(self):
         alpha, beta = self.origin(), self.origin()

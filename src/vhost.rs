@@ -377,8 +377,8 @@ async fn select_host(
         .unwrap_or_else(|never| match never {})
 }
 
-async fn parked(Extension(host): Extension<Host>) -> String {
-    format!("Aperture vhost {} is parked.\n", host.name)
+async fn parked(Extension(host): Extension<Host>, request: Request) -> Response {
+    aperture::pages::parked(request.method(), request.headers(), &host.name)
 }
 
 async fn challenge(Extension(host): Extension<Host>, request: Request) -> Response {
