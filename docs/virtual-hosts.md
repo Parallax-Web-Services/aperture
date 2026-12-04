@@ -119,3 +119,9 @@ PATH="/tmp/aperture-operator/bin:$PATH" /tmp/aperture-operator/bin/python tests/
 ```
 
 The first suite covers MCP discovery, concurrent registration and binding, live readiness checks, persistence, site routing, challenge isolation and SNI reload. The second issues a certificate for a parked host through a disposable Pebble CA. It verifies that MCP binding switches HTTPS to a sandboxed static worker with the same certificate serial and that Certbot renewal then serves a new serial for the same site. This profile covers exact names on a single gateway. Wildcard certificates, DNS-01, Apache/Nginx vhost import and cross-node distribution remain outside the tested profile.
+
+With the Laravel PHP-FPM demo installed and built, run the following additional test in the same operator environment. Set `APERTURE_TEST_BWRAP` to the demo's Bubblewrap executable when using a local build. The test compares a named HTTPS GET and form POST, including both cookies, against an Apache TLS virtual host using the same Laravel worker. It verifies the certificate serial across activation and checks that a PHP outage leaves a neighboring HTTPS site available. A checkout without the PHP demo reports this test as skipped. [Named HTTPS test](../tests/php_vhost_binding.py)
+
+```sh
+/tmp/aperture-operator/bin/python tests/php_vhost_binding.py -v
+```
