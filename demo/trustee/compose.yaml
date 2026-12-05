@@ -1,0 +1,81 @@
+x-client: &client
+  REDIS_URL: ${TRUSTEE_TEST_REDIS_URL:?}
+  TOKIO_WORKER_THREADS: "2"
+
+x-broker: &broker
+  image: ghcr.io/confidential-containers/key-broker-service:v0.23.0@sha256:54d1f564452c57e22f3cb3325931601ac8fc8b55d54b671263d0ba1fb0a3b3cd
+  command: [kbs, --config-file, /fixture/kbs.toml]
+  environment: *client
+  volumes:
+    - ./kbs.toml:/fixture/kbs.toml:ro
+    - ${TRUSTEE_TEST_DIR:?}/tls:/fixture/tls:ro
+    - ${TRUSTEE_TEST_DIR:?}/signer/fullchain.pem:/fixture/as-cert.pem:ro
+    - ${TRUSTEE_TEST_DIR:?}/admin.pub:/fixture/admin.pub:ro
+  ports: ["127.0.0.1::8080"]
+  networks: [core, frontend]
+  depends_on:
+    verifier:
+      condition: service_healthy
+  mem_limit: 512m
+  pids_limit: 256
+
+services:
+  store:
+    image: ${TRUSTEE_TEST_VALKEY_IMAGE:?}
+    command: [valkey-server, /fixture/valkey.conf]
+    environment:
+      VALKEYCLI_AUTH: ${TRUSTEE_TEST_PASSWORD:?}
+    volumes:
+      - ${TRUSTEE_TEST_DIR:?}/valkey.conf:/fixture/valkey.conf:ro
+      - data:/data
+    networks: [core]
+    healthcheck:
+      test: ["CMD-SHELL", "test \"$$(valkey-cli --raw ping)\" = PONG"]
+      interval: 1s
+      timeout: 2s
+      retries: 20
+    mem_limit: 256m
+    pids_limit: 128
+  references:
+    image: ghcr.io/confidential-containers/reference-value-provider-service:v0.23.0@sha256:76e6398accf8c696233678c8ac3496b69367081c7574159e97ba7fc82b9d4a21
+    command: [rvps, --config, /fixture/rvps.json, --address, "0.0.0.0:50003"]
+    environment: *client
+    volumes:
+      - ${TRUSTEE_TEST_DIR:?}/rvps.json:/fixture/rvps.json:ro
+    networks: [core]
+    healthcheck:
+      test: ["CMD", "bash", "-c", ": >/dev/tcp/127.0.0.1/50003"]
+      interval: 1s
+      timeout: 2s
+      retries: 30
+    depends_on:
+      store:
+        condition: service_healthy
+    mem_limit: 256m
+    pids_limit: 128
+  verifier:
+    image: ghcr.io/confidential-containers/attestation-service:v0.23.0@sha256:3a656ce005fffbe702ab2d857845f46bacda4fa0024d3911dad93b66db864900
+    command: [grpc-as, --config-file, /fixture/as.json, --socket, "0.0.0.0:50004"]
+    environment: *client
+    volumes:
+      - ${TRUSTEE_TEST_DIR:?}/as.json:/fixture/as.json:ro
+      - ${TRUSTEE_TEST_DIR:?}/signer:/fixture/signer:ro
+    networks: [core]
+    healthcheck:
+      test: ["CMD", "bash", "-c", ": >/dev/tcp/127.0.0.1/50004"]
+      interval: 1s
+      timeout: 2s
+      retries: 30
+    depends_on:
+      references:
+        condition: service_healthy
+    mem_limit: 512m
+    pids_limit: 128
+  broker-a: *broker
+  broker-b: *broker
+
+networks:
+  core: {internal: true}
+  frontend: {}
+volumes:
+  data: {}

@@ -1,0 +1,28 @@
+session_storage_type = "Redis"
+
+[storage_backend]
+storage_type = "Redis"
+[storage_backend.backends.redis]
+
+[http_server]
+sockets = ["0.0.0.0:8080"]
+private_key = "/fixture/tls/privkey.pem"
+certificate = "/fixture/tls/fullchain.pem"
+
+[attestation_token]
+trusted_certs_paths = ["/fixture/as-cert.pem"]
+
+[attestation_service]
+type = "coco_as_grpc"
+as_addr = "http://verifier:50004"
+
+[admin]
+authorization_mode = "AuthenticatedAuthorization"
+[admin.authentication.bearer_jwt]
+identity_providers = [{ issuer = "aperture-storage-test", audience = "KBS", public_key_uri = "/fixture/admin.pub" }]
+[admin.authorization.regex_acl]
+acls = [{ role = "storage-test", allowed_endpoints = "^/kbs/v0/(resource|reference-value)(/.*)?$" }]
+
+[[plugins]]
+name = "resource"
+storage_backend_type = "kvstorage"

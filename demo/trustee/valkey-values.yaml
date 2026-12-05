@@ -1,0 +1,13 @@
+# Storage overrides for the upstream Trustee 0.23.0 Helm chart.
+storageBackend:
+  type: Redis
+  redis:
+    mode: external
+    external:
+      existingSecretName: trustee-valkey
+      existingSecretKey: REDIS_URL
+sessionStorageType: Redis
+postgresql:
+  enabled: false
+valkey:
+  enabled: false
