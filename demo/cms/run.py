@@ -227,6 +227,35 @@ def database_outage(fixture, sites, cart, admin):
     print("PASS  Store database outage returned 503, WordPress served 200, original guest cart survived recovery", flush=True)
 
 
+def start_sites(stack, scratch, origins):
+    env = environment(scratch)
+    live = scratch / "live"
+    live.mkdir()
+    certs, backends = {}, []
+    for name, origin_ports in origins.items():
+        host = f"{name}.localhost"
+        certs[name] = certificate(live / host, host)
+        for index, port in enumerate(origin_ports, 1):
+            backends.append({"name": f"{name}-{index}", "site": name, "application_host": host,
+                             "address": f"127.0.0.1:{port}", "health_path": SITES[name][1]})
+    pool = scratch / "pool.json"
+    pool.write_text(json.dumps({"mode": "round_robin", "max_in_flight_per_backend": 64, "backends": backends}))
+    env.update(APERTURE_BALANCER_CONFIG=str(pool), APERTURE_CERTBOT_LIVE_DIR=str(live))
+    for name in origins:
+        subprocess.run([BINARY, "vhost:add", f"{name}.localhost"], env=env, check=True, capture_output=True, timeout=5)
+    _, ports = gateway(stack, env)
+    env["APERTURE_ADMIN_PORT"] = str(ports["admin"])
+    sites = {name: Site(name, ports["stream"], addresses[0], certs[name]) for name, addresses in origins.items()}
+    return sites, ports["admin"], env
+
+
+def bind_site(site, admin, env):
+    eventually(lambda: request(admin, "HEAD", f"/_aperture/sites/{site.name}/ready")[0] == 204,
+               f"Aperture did not admit {site.name}")
+    subprocess.run([BINARY, "vhost:bind", site.host, "--site", site.name], env=env, check=True, timeout=5,
+                   stdout=subprocess.DEVNULL)
+
+
 def run(names, seconds, browser_check=None):
     require(BINARY.is_file(), "Build the gateway with cargo build --locked before running the demos")
     fixture = Fixture()
@@ -237,38 +266,11 @@ def run(names, seconds, browser_check=None):
         if "magento" in names:
             fixture.compose("build", "magento", timeout=1800)
         fixture.compose("up", "-d", "--no-build", *names, timeout=900)
-        env = environment(scratch)
-        live = scratch / "live"
-        live.mkdir()
-        certs, origins, backends = {}, {}, []
-        for name in names:
-            host = f"{name}.localhost"
-            certs[name] = certificate(live / host, host)
-            origins[name] = fixture.origin(name)
-            backends.append({"name": f"{name}-1", "site": name, "application_host": host,
-                             "address": f"127.0.0.1:{origins[name]}", "health_path": SITES[name][1]})
-        pool = scratch / "pool.json"
-        pool.write_text(json.dumps({
-            "mode": "round_robin",
-            "max_in_flight_per_backend": 64,
-            "backends": backends,
-        }))
-        env.update(APERTURE_BALANCER_CONFIG=str(pool), APERTURE_CERTBOT_LIVE_DIR=str(live))
-        for row in backends:
-            subprocess.run([BINARY, "vhost:add", row["application_host"]], env=env, check=True, capture_output=True, timeout=5)
-        _, ports = gateway(stack, env)
-        admin, public = ports["admin"], ports["stream"]
-        env["APERTURE_ADMIN_PORT"] = str(admin)
-        sites = {}
+        sites, admin, env = start_sites(stack, scratch, {name: [fixture.origin(name)] for name in names})
         cart = None
-        for name in names:
-            site = Site(name, public, origins[name], certs[name])
-            sites[name] = site
+        for name, site in sites.items():
             credential = install(fixture, site)
-            eventually(lambda: request(admin, "HEAD", f"/_aperture/sites/{name}/ready")[0] == 204,
-                       f"Aperture did not admit {name}")
-            subprocess.run([BINARY, "vhost:bind", site.host, "--site", name], env=env, check=True, timeout=5,
-                           stdout=subprocess.DEVNULL)
+            bind_site(site, admin, env)
             if name == "wordpress":
                 wordpress(site, credential)
             else:
@@ -282,11 +284,10 @@ def run(names, seconds, browser_check=None):
         if browser_check:
             browser_check({name: site.url + SITES[name][0] for name, site in sites.items()})
         if seconds:
-            for name in names:
-                host = f"{name}.localhost"
-                print(f"{name}  https://{host}:{public}{SITES[name][0]}\n"
-                      f"  curl --noproxy '*' --cacert {certs[name]} --resolve {host}:{public}:127.0.0.1 "
-                      f"https://{host}:{public}{SITES[name][0]}")
+            for name, site in sites.items():
+                print(f"{name}  {site.url}{SITES[name][0]}\n"
+                      f"  curl --noproxy '*' --cacert {site.cert} --resolve {site.authority}:127.0.0.1 "
+                      f"{site.url}{SITES[name][0]}")
             print(f"Status     http://127.0.0.1:{admin}/server-status\nServing for {seconds}s", flush=True)
             time.sleep(seconds)
 

@@ -18,7 +18,7 @@ services:
       MYSQL_PASSWORD: ${DEMO_WP_PASSWORD:?}
       MYSQL_ROOT_PASSWORD: ${DEMO_WP_ROOT_PASSWORD:?}
     networks: [wordpress-data]
-  wordpress:
+  wordpress: &wordpress
     image: wordpress:7.1.5-php8.4-apache@sha256:7aa67f566e296026d1c318fd052d8d32dca54382cf834a8083c147a5ecc53f23
     depends_on:
       wordpress-db:
@@ -36,6 +36,9 @@ services:
     mem_limit: 512m
     pids_limit: 128
     networks: [wordpress-web, wordpress-data]
+  wordpress-replica:
+    <<: *wordpress
+    profiles: [chaos]
   magento-db:
     <<: *database
     environment:

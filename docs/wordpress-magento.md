@@ -31,6 +31,26 @@ Omit `--serve` to verify and exit. Ctrl-C or the end of the serving interval rem
 
 The combined run stops only the shop database after the cart write. The Magento probe reads the seeded SKU from MySQL, and Aperture excludes the store when that read fails. The public store returns 503 while WordPress still serves the article and its comment. After the database restarts, the runner reads the original cart and checks that it still contains two prints. [Demo runner](../demo/cms/run.py) · [Magento readiness probe](../demo/cms/magento/ready.php)
 
+## Crash a WordPress replica under HTTPS traffic
+
+The drill starts a disposable Compose project with one MySQL database and two WordPress web replicas behind Aperture. Once both replicas have answered and WordPress has acknowledged the baseline writes, the drill sends `SIGKILL` to the replica selected by the seed. The client keeps reading the article and publishing individually identified posts through the same TLS hostname. Omit the seed to choose one at random. The runner prints it before injecting the fault. [Drill source](../demo/cms/chaos.py) · [Netflix Chaos Monkey](https://netflix.github.io/chaosmonkey/)
+
+```sh
+cargo build --locked
+python3 demo/cms/chaos.py --seed 0
+```
+
+The drill allows 12 seconds from issuing the kill to observing health exclusion. It records client errors in that interval and requires the survivor to answer the next eight requests. A fresh container gets the failed origin's loopback port. It must pass readiness within 60 seconds and take its share of new traffic. The final JSON reports the observed times and HTTP outcomes for each phase. Every POST is sent once. The runner reads the MySQL rows both while the replica is down and after replacement, checks every acknowledged post ID, rejects duplicates and counts ambiguous writes found in the database.
+
+Two local runs on December 5, 2026 gave the following results. Readmission time starts when the runner requests the replacement.
+
+| Seed | Killed replica | Health exclusion | Readmission | Client errors before exclusion | Acknowledged posts present once in MySQL |
+| --- | --- | --- | --- | --- | --- |
+| 0 | `wordpress-2` | 1.687 s | 1.903 s | Three POSTs returned 502. MySQL contained none of their receipts. | 16 of 16 |
+| 1 | `wordpress-1` | 0.712 s | 2.448 s | One GET returned 502. | 19 of 19 |
+
+This exercise measures web-replica loss on one Docker host. It keeps the gateway and MySQL writer running throughout. Independent-host loss, database promotion, media recovery and attested key release each need their own experiment. [Mixed-trust acceptance plan](trusted-core-and-burst.md#evidence-and-acceptance)
+
 ## Repeat the browser checks
 
 The optional Chromium check opens the article, verifies that the photograph loads and finds the reader's comment. In the shop it follows the homepage link, clicks **Add to Cart** once and verifies the quantity in a second tab of the same guest session. The demo pool allows 64 simultaneous requests per origin so the browser can load Magento's theme assets in parallel. [Browser check](../demo/cms/storefront_browser.py) · [Playwright installation](https://playwright.dev/python/docs/library)

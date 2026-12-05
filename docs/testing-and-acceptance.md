@@ -61,6 +61,8 @@ For every runtime, including static and compiled sites, attempt to read another 
 
 Kill workers, gateways, and whole hosts separately. Partition Nebula connectivity, interrupt Nucleus updates, expire endpoint eligibility, and restore service. Verify that gateways can use persisted valid routing state while excluding endpoints known to be unusable. Record detection and recovery time against a declared budget.
 
+The [WordPress crash drill](wordpress-magento.md#crash-a-wordpress-replica-under-https-traffic) exercises an unplanned web-replica loss under HTTPS traffic. It records the seed, client errors, exclusion and readmission times, and reconciles acknowledged and ambiguous writes with MySQL. The next three-node exercise should apply the same observations while removing one trusted host and checking core quorum, writer fencing and key renewal. [Three-node acceptance boundary](trusted-core-and-burst.md#evidence-and-acceptance)
+
 Exercise scale-out under sustained load and scale-in with active requests and WebSockets. Test hysteresis, capacity ceilings, dependency saturation, readiness before routing, bounded draining, and release rollback. Do not assert that existing connections move between machines.
 
 For HMVC, test local/remote equivalence, scoped identity, parent deadline exhaustion, cancellation, cycles, fan-out limits, and partial failures. Confirm that retries share the original budget and cannot amplify indefinitely.
