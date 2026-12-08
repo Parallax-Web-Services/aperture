@@ -3,6 +3,9 @@ use std::fs;
 use std::io::{self, Read};
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use laravel::axum::{Router, extract::State, http::header, response::{IntoResponse, Response}, routing::get};
 
 use rustls::server::{ClientHello, ResolvesServerCert, ResolvesServerCertUsingSni};
 use rustls::sign::CertifiedKey;
@@ -24,6 +27,10 @@ pub struct Certbot {
 struct Snapshot {
     resolver: ResolvesServerCertUsingSni,
     names: BTreeSet<String>,
+    lineages: BTreeMap<String, String>,
+    loaded_at: u64,
+    last_attempt_at: u64,
+    last_reload_ok: bool,
 }
 
 #[derive(Deserialize)]
@@ -37,6 +44,23 @@ fn direct_child(name: &str, lineage: &str) -> bool {
     name.strip_suffix(lineage)
         .and_then(|prefix| prefix.strip_suffix('.'))
         .is_some_and(|label| !label.is_empty() && !label.contains('.'))
+}
+
+fn now_unix() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
+}
+
+impl Snapshot {
+    fn empty() -> Self {
+        Self {
+            resolver: ResolvesServerCertUsingSni::new(),
+            names: BTreeSet::new(),
+            lineages: BTreeMap::new(),
+            loaded_at: 0,
+            last_attempt_at: 0,
+            last_reload_ok: false,
+        }
+    }
 }
 
 impl Certbot {
@@ -64,20 +88,34 @@ impl Certbot {
             live,
             alias_file,
             fallback,
-            current: RwLock::new(Snapshot {
-                resolver: ResolvesServerCertUsingSni::new(),
-                names: BTreeSet::new(),
-            }),
+            current: RwLock::new(Snapshot::empty()),
         };
         certbot.reload()?;
         Ok(Some(Arc::new(certbot)))
     }
 
     pub fn reload(&self) -> io::Result<()> {
-        let mut next = Snapshot {
-            resolver: ResolvesServerCertUsingSni::new(),
-            names: BTreeSet::new(),
-        };
+        let attempted_at = now_unix();
+        match self.build_snapshot() {
+            Ok(mut next) => {
+                next.loaded_at = now_unix();
+                next.last_attempt_at = attempted_at;
+                next.last_reload_ok = true;
+                *self.current.write().expect("certificate snapshot lock") = next;
+                Ok(())
+            }
+            Err(error) => {
+                let mut current = self.current.write().expect("certificate snapshot lock");
+                current.last_attempt_at = attempted_at;
+                current.last_reload_ok = false;
+                // Preserve the complete previously serving certificate set.
+                Err(error)
+            }
+        }
+    }
+
+    fn build_snapshot(&self) -> io::Result<Snapshot> {
+        let mut next = Snapshot::empty();
         let mut lineages = BTreeMap::new();
         for entry in fs::read_dir(&self.live)? {
             let entry = entry?;
@@ -97,6 +135,7 @@ impl Certbot {
             next.resolver.add(&name, key.clone())
                 .map_err(|e| io::Error::other(format!("Certbot lineage {name}: {e}")))?;
             next.names.insert(name.clone());
+            next.lineages.insert(name.clone(), name.clone());
             lineages.insert(name, key);
         }
 
@@ -140,17 +179,38 @@ impl Certbot {
                 // Reuse the already-loaded key and chain from this snapshot.
                 next.resolver.add(&name, key.clone()).map_err(|e|
                     io::Error::other(format!("certificate alias {name} -> {lineage}: {e}")))?;
-                next.names.insert(name);
+                next.names.insert(name.clone());
+                next.lineages.insert(name, lineage);
             }
         }
-        *self.current.write().expect("certificate snapshot lock") = next;
-        Ok(())
+        Ok(next)
+    }
+
+    pub fn routes(self: &Arc<Self>) -> Router {
+        Router::new()
+            .route("/certificates", get(certificate_status))
+            .with_state(self.clone())
     }
 
     // The names and serving resolver are published under the same snapshot lock.
     pub fn has_managed_certificate(&self, name: &str) -> bool {
         self.current.read().expect("certificate snapshot lock").names.contains(name)
     }
+}
+
+async fn certificate_status(State(certs): State<Arc<Certbot>>) -> Response {
+    let current = certs.current.read().expect("certificate snapshot lock");
+    let report = serde_json::json!({
+        "loaded_at_unix": current.loaded_at,
+        "last_reload_attempt_unix": current.last_attempt_at,
+        "last_reload_ok": current.last_reload_ok,
+        "loaded_hostnames": &current.lineages,
+        "fallback_configured": certs.fallback.is_some(),
+    });
+    (
+        [(header::CONTENT_TYPE, "application/json"), (header::CACHE_CONTROL, "no-store")],
+        report.to_string(),
+    ).into_response()
 }
 
 impl ResolvesServerCert for Certbot {

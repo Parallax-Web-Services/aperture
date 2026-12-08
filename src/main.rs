@@ -214,6 +214,10 @@ async fn serve(app: Application) -> Result<(), Box<dyn Error>> {
     let admin = match &registry {
         Some(hosts) => admin.merge(balancer::readiness::route(balancer.clone(), hosts)?),
         None => admin,
+    };
+    let admin = match &certbot {
+        Some(certs) => admin.merge(certs.routes()),
+        None => admin,
     }
     .layer(laravel::axum::middleware::from_fn(aperture::pages::errors));
     let mut interrupt = signal(SignalKind::interrupt())?;

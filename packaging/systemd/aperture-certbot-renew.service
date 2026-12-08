@@ -1,0 +1,9 @@
+[Unit]
+Description=Renew Aperture managed certificates with Certbot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/certbot renew --quiet
+TimeoutStartSec=30min

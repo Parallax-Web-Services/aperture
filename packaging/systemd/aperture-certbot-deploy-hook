@@ -1,0 +1,5 @@
+#!/bin/sh
+# Install in the selected Certbot configuration's renewal-hooks/deploy directory.
+# Signal only the gateway's main process, which atomically reloads its TLS snapshot.
+set -eu
+exec /usr/bin/systemctl kill --kill-whom=main --signal=HUP aperture.service

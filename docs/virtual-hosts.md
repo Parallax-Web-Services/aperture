@@ -95,7 +95,7 @@ The client discovers `add_vhost(hostname, site?, certbot?)`, `bind_vhost(hostnam
 
 ## Certbot issuance and renewal
 
-Configure the gateway with `APERTURE_CERTBOT_LIVE_DIR` pointing to Certbot's existing `live` directory, which can start empty. Give the gateway read access to the registered hosts' chains, private keys and the archive files referenced by Certbot's symlinks. The data listener then serves HTTPS. A separate cleartext listener on `APERTURE_ACME_PORT` serves HTTP-01 challenges and redirects registered hosts with loaded managed certificates to HTTPS (308, preserving path and query). Registered hosts without a loaded managed certificate return 503 with Retry-After; unknown hosts are not redirected. ACME challenge requests never redirect. Set `APERTURE_HTTPS_PUBLIC_PORT` if the advertised HTTPS port is not 443, or `APERTURE_HTTPS_REDIRECTS=off` for challenge-only listeners. Redirect readiness follows the atomic loaded-certificate snapshot, not a separate filesystem lookup; certificate-expiry monitoring remains outstanding. Both use `APERTURE_STREAM_BIND`, which defaults to loopback. For public issuance, DNS and ingress must deliver requests for the hostname on TCP port 80 to the challenge listener. [Let's Encrypt HTTP-01](https://letsencrypt.org/docs/challenge-types/#http-01-challenge)
+Configure the gateway with `APERTURE_CERTBOT_LIVE_DIR` pointing to Certbot's existing `live` directory, which can start empty. Give the gateway read access to the registered hosts' chains, private keys and the archive files referenced by Certbot's symlinks. The data listener then serves HTTPS. A separate cleartext listener on `APERTURE_ACME_PORT` serves HTTP-01 challenges and redirects registered hosts with loaded managed certificates to HTTPS (308, preserving path and query). Registered hosts without a loaded managed certificate return 503 with Retry-After; unknown hosts are not redirected. ACME challenge requests never redirect. Set `APERTURE_HTTPS_PUBLIC_PORT` if the advertised HTTPS port is not 443, or `APERTURE_HTTPS_REDIRECTS=off` for challenge-only listeners. Redirect readiness follows the atomic loaded-certificate snapshot, not a separate filesystem lookup. Use the certificate inventory and admin status below to monitor certificate expiry and reloads. Both use `APERTURE_STREAM_BIND`, which defaults to loopback. For public issuance, DNS and ingress must deliver requests for the hostname on TCP port 80 to the challenge listener. [Let's Encrypt HTTP-01](https://letsencrypt.org/docs/challenge-types/#http-01-challenge)
 
 Install Certbot on the operator's PATH and configure its ACME account. To select a particular Certbot INI file, set `APERTURE_CERTBOT_CONFIG` in the operator or MCP environment. For automatic issuance or with `certbot: true` or `with certbot`, the adapter runs the equivalent of the following command using separate arguments.
 
@@ -140,6 +140,22 @@ Register the apex and obtain its certificate using the operator, then register t
 An alias must be a canonical registered direct child of the apex. A matching exact certificate on disk takes precedence. The gateway reuses the loaded parent certificate and key within the same atomic snapshot and rustls verifies that the certificate covers each alias. Invalid configuration or a certificate that does not cover the alias rejects the candidate snapshot. An unregistered alias or unavailable parent lineage is pending; no wildcard routing is introduced. The certificate and private key are gateway-owned and never mounted into tenant workloads.
 
 This is a single-gateway certificate reuse profile, not distributed key synchronization. No provider credentials are supplied by Aperture; plugin installation, configuration, issuance, renewal and alias behavior remain unqualified until exercised against a test CA and provider.
+
+## Certificate inventory and unattended renewal
+
+The loopback administration listener exposes `GET /certificates` when Certbot is configured. It returns the current loaded hostname-to-lineage map, the Unix time of the last successful snapshot activation, last reload attempt time and success flag. A rejected reload leaves the previous serving snapshot intact and records the failed attempt. No private keys, credentials or certificate paths are returned.
+
+To inspect expiration and serial numbers of public certificates currently on disk:
+
+```sh
+python3 tools/certificates.py --warning-days 21 --check
+```
+
+The operator utility requires Python and OpenSSL. It uses the same registry, live directory and optional alias file as the gateway. The JSON report distinguishes missing, expired, not-yet-valid, expiring, valid and unreadable certificates; `--check` exits 1 for any registered host that is not valid under the warning policy, including intentionally parked or unmanaged hosts. Configuration errors exit 2. A valid on-disk timestamp is **not** proof that the certificate covers a hostname, chains to a trusted CA, or is actually being served. Compare against the gateway's loaded mapping and reload status and use a certificate-verifying TLS client to confirm the presented certificate. Live expiry enforcement and active network expiry monitoring remain future work.
+
+Use the normal Certbot renewal timer if already provided by the package. The optional [systemd files](../packaging/systemd/) supply a twice-daily renewal service/timer and an executable deploy hook for installations that do not already have a timer. Configure Certbot to use the appropriate account and config directory; override the example service command if your installation uses a non-default configuration. Install the hook in the selected Certbot configuration's `renewal-hooks/deploy` directory and adjust the target service name if it is not `aperture.service`. The timer intentionally does not force renewal. Inspect renewal failures in Certbot logs and the timer's service journal; the gateway status reports reload failures, not the CA's issuance result. Do not enable a duplicate timer or install the templates on a live host without an explicit deployment decision.
+
+Source changes and packaging templates have not been executed or qualified in this round.
 
 ## Verification
 
