@@ -109,6 +109,38 @@ Configure Certbot's deploy hook to send `SIGHUP` to the running Aperture service
 
 Aperture matches SNI to `live/<hostname>/fullchain.pem` and `privkey.pem`. TCP TLS and QUIC share the certificate snapshot. Reload validates the registered lineages and swaps the snapshot atomically. A bad key pair or a certificate for the wrong hostname leaves the serving snapshot intact. The existing `APERTURE_TLS_CERT` and `APERTURE_TLS_KEY` pair can supply a default certificate and secure the administration listener. Without that pair, administration uses cleartext loopback and unknown SNI has no fallback certificate.
 
+## DNS-01 and wildcard lineages
+
+Source implementation; no provider or integration tests were run for this round.
+
+Install an approved Certbot DNS plugin and configure its provider-specific options in a protected Certbot configuration file. For example, with the official Cloudflare plugin:
+
+```sh
+export APERTURE_CERTBOT_DNS_PLUGIN=dns-cloudflare
+export APERTURE_CERTBOT_CONFIG=/etc/aperture/certbot.ini
+export APERTURE_CERTBOT_WILDCARD_ZONES=example.com
+export APERTURE_CERTBOT_ALIAS_FILE=/etc/aperture/certificate-aliases.json
+```
+
+The operator-controlled INI file can reference the provider credentials file. Use scoped DNS permissions and restrictive file modes. Never put API tokens in ZhQL, MCP arguments, Git, or tenant-writable configuration. See [Certbot DNS plugins](https://eff-certbot.readthedocs.io/en/stable/using.html#dns-plugins) and the installed plugin's documentation. The CA remains configurable through the existing Certbot INI file (manual issuer selection, not automatic failover).
+
+When a DNS plugin is selected, the adapter requests DNS-01 instead of webroot validation. Only explicitly allowlisted zone names request both the apex and its one-label wildcard (e.g. example.com and *.example.com), stored under the canonical apex lineage. Certbot retains the plugin configuration for renewals. Expanding a lineage that already contains unrelated SANs is not supported by this profile; maintain those certificates separately.
+
+The gateway and operator share an explicit, operator-owned alias file:
+
+```json
+[
+  {"hostname": "shop.example.com", "lineage": "example.com"},
+  {"hostname": "blog.example.com", "lineage": "example.com"}
+]
+```
+
+Register the apex and obtain its certificate using the operator, then register the desired individual hosts. Alias entries may be staged before registration. Registration skips automatic issuance for aliases; explicit alias issuance is rejected to avoid conflicting with the declared lineage. After alias changes or registering a new alias, signal the gateway with SIGHUP to load the complete new snapshot. Issuance and renewal also use the existing deploy hook.
+
+An alias must be a canonical registered direct child of the apex. A matching exact certificate on disk takes precedence. The gateway reuses the loaded parent certificate and key within the same atomic snapshot and rustls verifies that the certificate covers each alias. Invalid configuration or a certificate that does not cover the alias rejects the candidate snapshot. An unregistered alias or unavailable parent lineage is pending; no wildcard routing is introduced. The certificate and private key are gateway-owned and never mounted into tenant workloads.
+
+This is a single-gateway certificate reuse profile, not distributed key synchronization. No provider credentials are supplied by Aperture; plugin installation, configuration, issuance, renewal and alias behavior remain unqualified until exercised against a test CA and provider.
+
 ## Verification
 
 Run these commands after building the binary and installing the operator dependencies. The second suite also needs `certbot`, `pebble` and `pebble-challtestsrv` on PATH.

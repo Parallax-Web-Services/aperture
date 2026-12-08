@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 from threading import BoundedSemaphore
@@ -73,6 +74,42 @@ def bind_vhost(hostname: str, site: str) -> Registration:
     return run_vhost("vhost:bind", hostname, site, False)
 
 
+def configured_alias(hostname: str) -> bool:
+    path = os.environ.get("APERTURE_CERTBOT_ALIAS_FILE")
+    if not path:
+        return False
+    try:
+        if not os.path.isabs(path):
+            raise ValueError("expected absolute alias file path")
+        with open(path, "rb") as stream:
+            raw = stream.read(65537)
+        if len(raw) > 65536:
+            raise ValueError("alias file exceeds 64 KiB")
+        aliases = json.loads(raw)
+        if not isinstance(aliases, list) or len(aliases) > 1024:
+            raise ValueError("expected a list of up to 1024 certificate aliases")
+        names = set()
+        for alias in aliases:
+            if not isinstance(alias, dict) or set(alias) != {"hostname", "lineage"}:
+                raise ValueError("invalid certificate alias")
+            child, parent = alias["hostname"], alias["lineage"]
+            if (not isinstance(child, str) or not isinstance(parent, str)
+                    or not canonical_dns(child) or not canonical_dns(parent)
+                    or not child.endswith("." + parent)
+                    or "." in child[:-(len(parent) + 1)] or child in names):
+                raise ValueError("certificate alias must be a unique canonical direct child")
+            names.add(child)
+        return hostname.rstrip(".").lower() in names
+    except (OSError, ValueError) as error:
+        raise ToolError(f"Invalid certificate alias configuration: {error}") from error
+
+
+def canonical_dns(name: str) -> bool:
+    return (1 <= len(name) <= 253 and name == name.lower()
+            and all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label)
+                    for label in name.split(".")))
+
+
 def automatic_issuance(hostname: str) -> bool:
     policy = os.environ.get("APERTURE_CERTBOT_AUTO_ISSUE", "on")
     if policy not in ("on", "off"):
@@ -83,7 +120,8 @@ def automatic_issuance(hostname: str) -> bool:
     # Certbot and its selected CA still perform normal domain validation.
     name = hostname.rstrip(".").lower()
     local_suffixes = {"test", "localhost", "local", "invalid", "example", "internal", "arpa", "onion", "alt"}
-    return "." in name and name.rsplit(".", 1)[-1] not in local_suffixes
+    return ("." in name and name.rsplit(".", 1)[-1] not in local_suffixes
+            and not configured_alias(name))
 
 
 def run_vhost(subcommand: str, hostname: str, site: str | None, certbot: bool | None) -> Registration:
@@ -122,9 +160,28 @@ def run_vhost(subcommand: str, hostname: str, site: str | None, certbot: bool | 
 
 def issue_certificate(registration: dict) -> None:
     name = registration["hostname"]
+    plugin = os.environ.get("APERTURE_CERTBOT_DNS_PLUGIN")
+    raw_zones = os.environ.get("APERTURE_CERTBOT_WILDCARD_ZONES", "")
+    zones = [zone.strip() for zone in raw_zones.split(",")] if raw_zones else []
+    if (any(not canonical_dns(zone) or "." not in zone for zone in zones)
+            or len(set(zones)) != len(zones)):
+        raise ToolError("Invalid APERTURE_CERTBOT_WILDCARD_ZONES")
+    if zones and not plugin:
+        raise ToolError("Wildcard zones require APERTURE_CERTBOT_DNS_PLUGIN")
+    if plugin and not re.fullmatch(r"dns-[a-z0-9][a-z0-9-]{0,63}", plugin):
+        raise ToolError("APERTURE_CERTBOT_DNS_PLUGIN must name an installed dns-* authenticator")
+    if configured_alias(name):
+        raise ToolError(f"{name} is registered as a certificate alias. Issue or renew its parent lineage instead.")
     command = ["certbot", "certonly", "--non-interactive", "--keep-until-expiring",
-               "--webroot", "--webroot-path", registration["certbot_webroot"],
                "--cert-name", name, "-d", name]
+    if plugin:
+        # Credentials and plugin-specific options belong in the operator's
+        # protected Certbot config, never in a tenant or MCP argument.
+        command.extend(["--authenticator", plugin, "--preferred-challenges", "dns"])
+        if name in zones:
+            command.extend(["-d", "*." + name, "--expand"])
+    else:
+        command.extend(["--webroot", "--webroot-path", registration["certbot_webroot"]])
     config = os.environ.get("APERTURE_CERTBOT_CONFIG")
     if config:
         command.extend(["--config", config])
