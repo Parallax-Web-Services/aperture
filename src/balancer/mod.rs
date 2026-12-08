@@ -52,6 +52,8 @@ struct Config {
     #[serde(default = "default_limit")]
     max_in_flight_per_backend: usize,
     nucleus: Option<fabric::Config>,
+    #[serde(default)]
+    site_body_limits: BTreeMap<String, usize>,
     backends: Vec<BackendConfig>,
 }
 fn default_limit() -> usize {
@@ -116,7 +118,7 @@ impl BackendTarget {
 
     async fn ready(&self, path: &Uri, host: Option<HeaderValue>) -> bool {
         let probe = Request::get(path.clone()).body(Body::empty()).unwrap();
-        let Ok(reply) = self.send(probe, host).await else {
+        let Ok(Ok(reply)) = tokio::time::timeout(upstream::IO_TIMEOUT, self.send(probe, host)).await else {
             return false;
         };
         if !reply.status().is_success() {
@@ -179,6 +181,7 @@ pub struct Balancer {
     mode: Mode,
     limit: usize,
     backends: Vec<Backend>,
+    site_body_limits: BTreeMap<String, usize>,
     source: Option<fabric::Source>,
     traffic: Mutex<Traffic>,
 }
@@ -207,6 +210,7 @@ impl Balancer {
             mode: Mode::default(),
             max_in_flight_per_backend: default_limit(),
             nucleus: None,
+            site_body_limits: BTreeMap::new(),
             backends: Vec::new(),
         });
         if (enabled && config.backends.is_empty())
@@ -279,10 +283,20 @@ impl Balancer {
                 node: entry.node_id,
             });
         }
+        for (site, &limit) in &config.site_body_limits {
+            let mut matching = backends.iter().filter(|b| b.site.as_deref() == Some(site.as_str())).peekable();
+            if matching.peek().is_none() || limit == 0 || limit > crate::limits::get().body_bytes {
+                return Err(format!("invalid body limit for site {site}: declare an existing site and a positive limit within APERTURE_MAX_BODY_BYTES").into());
+            }
+            if limit > crate::limits::PHP_BODY_BYTES && matching.any(|b| matches!(&b.target, BackendTarget::Php(_))) {
+                return Err(format!("site {site} uses the bounded PHP-FPM profile; its body limit cannot exceed 1 MiB").into());
+            }
+        }
         Ok(Arc::new(Self {
             started: Instant::now(),
             mode: config.mode,
             limit: config.max_in_flight_per_backend,
+            site_body_limits: config.site_body_limits,
             traffic: Mutex::new(Traffic {
                 servers: (0..backends.len()).map(|_| Counters::default()).collect(),
                 next: 0,
@@ -303,6 +317,16 @@ impl Balancer {
 
     fn lock(&self) -> MutexGuard<'_, Traffic> {
         self.traffic.lock().expect("balancer state")
+    }
+
+    fn body_limit(&self, site: Option<&str>) -> usize {
+        let limit = site.and_then(|s| self.site_body_limits.get(s).copied())
+            .unwrap_or(crate::limits::get().body_bytes);
+        if self.backends.iter().any(|b| b.site.as_deref() == site && matches!(&b.target, BackendTarget::Php(_))) {
+            limit.min(crate::limits::PHP_BODY_BYTES)
+        } else {
+            limit
+        }
     }
 
     pub fn has_site(&self, site: &str) -> bool {
@@ -588,11 +612,12 @@ pub(super) async fn proxy_request(
     if request.uri().path() == "/server-status" {
         return StatusCode::NOT_FOUND.into_response();
     }
+    let body_limit = pool.body_limit(site);
     if request
         .body()
         .size_hint()
         .upper()
-        .is_some_and(|n| n > super::MAX_BODY_BYTES as u64)
+        .is_some_and(|n| n > body_limit as u64)
     {
         return StatusCode::PAYLOAD_TOO_LARGE.into_response();
     }
@@ -608,7 +633,7 @@ pub(super) async fn proxy_request(
     if parts.uri.path_and_query().is_none() {
         return StatusCode::BAD_REQUEST.into_response();
     }
-    let req = Request::from_parts(parts, Body::new(Limited::new(body, super::MAX_BODY_BYTES)));
+    let req = Request::from_parts(parts, Body::new(Limited::new(body, body_limit)));
     let response = match pool.backends[index].target.send(req, public_host).await {
         Ok(response) => response,
         Err(error) => {

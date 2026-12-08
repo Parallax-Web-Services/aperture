@@ -17,7 +17,7 @@ use tokio::task::JoinSet;
 use tokio::time::timeout;
 use tower::ServiceExt;
 
-use super::{HANDSHAKE_TIMEOUT, HEADER_TIMEOUT, MAX_HEADERS, MAX_STREAMS};
+use crate::limits;
 
 pub(super) async fn serve(
     incoming: quinn::Incoming,
@@ -25,10 +25,10 @@ pub(super) async fn serve(
     mut shutdown: watch::Receiver<()>,
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
     let (quic, mut connection) = tokio::select! {
-        result = timeout(HANDSHAKE_TIMEOUT, async {
+        result = timeout(limits::get().handshake, async {
             let quic = incoming.into_future().await?;
             let connection = h3::server::builder()
-                .max_field_section_size(u64::from(MAX_HEADERS))
+                .max_field_section_size(u64::from(limits::get().header_bytes))
                 .build(h3_quinn::Connection::new(quic.clone()))
                 .await?;
             Ok::<_, Box<dyn Error + Send + Sync>>((quic, connection))
@@ -53,7 +53,7 @@ pub(super) async fn serve(
                 break;
             }
             _ = requests.join_next(), if !requests.is_empty() => {}
-            resolver = connection.accept(), if requests.len() < MAX_STREAMS as usize => {
+            resolver = connection.accept(), if requests.len() < limits::get().streams as usize => {
                 let Some(resolver) = resolver? else { break };
                 requests.spawn(serve_request(resolver, router.clone(), quic.remote_address()));
             }
@@ -73,7 +73,7 @@ async fn serve_request(
     router: Router,
     peer: std::net::SocketAddr,
 ) -> Result<(), StreamError> {
-    let Ok(request) = timeout(HEADER_TIMEOUT, resolver.resolve_request()).await else {
+    let Ok(request) = timeout(limits::get().headers, resolver.resolve_request()).await else {
         return Ok(());
     };
     let (mut request, stream) = request?;

@@ -1,6 +1,5 @@
 use std::io;
 use std::path::{Component, Path, PathBuf};
-use std::time::Duration;
 
 use bytes::{Bytes, BytesMut};
 use http_body::Body as _;
@@ -18,7 +17,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
 use tokio::time::{Instant, timeout, timeout_at};
 
-use super::upstream::{Failure, IO_TIMEOUT};
+use super::upstream::Failure;
+use crate::limits;
 use crate::transport::{ClientAddress, TlsServerName};
 
 const BEGIN: u8 = 1;
@@ -54,11 +54,11 @@ impl Endpoint {
     }
 
     pub async fn send(&self, request: Request) -> Result<Response, Failure> {
-        timeout(IO_TIMEOUT, self.exchange(request)).await?
+        timeout(limits::get().upstream_response, self.exchange(request)).await?
     }
 
     async fn exchange(&self, request: Request) -> Result<Response, Failure> {
-        let deadline = Instant::now() + Duration::from_secs(15);
+        let deadline = Instant::now() + limits::get().lifetime;
         let (parts, mut body) = request.into_parts();
         let declared = if let Some(value) = parts.headers.get(header::CONTENT_LENGTH) {
             Some(
@@ -74,7 +74,7 @@ impl Endpoint {
         // PHP reads CGI input using CONTENT_LENGTH. With chunked input the length
         // becomes known only after consuming the gateway's already-limited body.
         let length = match declared {
-            Some(n) if n > crate::MAX_BODY_BYTES as u64 => {
+            Some(n) if n > limits::PHP_BODY_BYTES as u64 => {
                 return Err(ClientError(StatusCode::PAYLOAD_TOO_LARGE).into());
             }
             Some(n) => n,
@@ -90,7 +90,7 @@ impl Endpoint {
             }
         };
         let parameters = parameters(&parts, length)?;
-        let mut socket = UnixStream::connect(&self.0).await?;
+        let mut socket = timeout(limits::get().upstream_connect, UnixStream::connect(&self.0)).await??;
         // RESPONDER, request ID 1, keep-connection flag clear. One attempt.
         write_record(&mut socket, BEGIN, &[0, 1, 0, 0, 0, 0, 0, 0]).await?;
         write_record(&mut socket, PARAMS, &parameters).await?;

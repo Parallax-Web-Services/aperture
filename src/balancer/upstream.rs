@@ -97,11 +97,15 @@ impl Target {
         request
             .headers_mut()
             .insert(header::HOST, host.unwrap_or_else(|| self.authority.clone()));
-        timeout(IO_TIMEOUT, async {
-            let socket = TcpStream::connect(self.address).await?;
+        let limits = crate::limits::get();
+        timeout(limits.upstream_response, async {
+            let socket = timeout(limits.upstream_connect, TcpStream::connect(self.address)).await??;
             socket.set_nodelay(true)?;
             match &self.tls {
-                Some((tls, name)) => send(tls.connect(name.clone(), socket).await?, request).await,
+                Some((tls, name)) => {
+                    let stream = timeout(limits.upstream_connect, tls.connect(name.clone(), socket)).await??;
+                    send(stream, request).await
+                }
                 None => send(socket, request).await,
             }
         })
@@ -119,7 +123,7 @@ async fn send(
         .await?;
     // One request per connection. Never replay a request on a new connection.
     let connection = ConnectionTask(tokio::spawn(async move {
-        let _ = timeout(Duration::from_secs(15), connection).await;
+        let _ = timeout(crate::limits::get().lifetime, connection).await;
     }));
     Ok(sender.send_request(req).await?.map(|body| UpstreamBody {
         body,

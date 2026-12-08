@@ -6,7 +6,6 @@ use std::io;
 use std::net::IpAddr;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
 
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use hyper_util::server::conn::auto;
@@ -26,14 +25,10 @@ use tokio::task::JoinSet;
 use tokio::time::timeout;
 use tokio_rustls::TlsAcceptor;
 
-const MAX_CONNECTIONS: usize = 32;
-const MAX_STREAMS: u32 = 16;
-const MAX_HEADERS: u32 = 32 * 1024;
+use crate::limits;
+
 const STREAM_WINDOW: u32 = 64 * 1024;
 const CONNECTION_WINDOW: u32 = 256 * 1024;
-const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
-const HEADER_TIMEOUT: Duration = Duration::from_secs(5);
-const CONNECTION_TIMEOUT: Duration = Duration::from_secs(15);
 
 pub struct TlsConfig {
     tcp: TlsAcceptor,
@@ -91,14 +86,14 @@ impl TlsConfig {
             quinn::ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(quic_tls)?));
         let mut transport = quinn::TransportConfig::default();
         transport
-            .max_concurrent_bidi_streams(MAX_STREAMS.into())
+            .max_concurrent_bidi_streams(limits::get().streams.into())
             .max_concurrent_uni_streams(8_u32.into())
             .stream_receive_window(STREAM_WINDOW.into())
             .receive_window(CONNECTION_WINDOW.into())
             .send_window(CONNECTION_WINDOW.into())
             .datagram_receive_buffer_size(None);
         quic.transport_config(Arc::new(transport));
-        quic.max_incoming(MAX_CONNECTIONS)
+        quic.max_incoming(limits::get().connections)
             .incoming_buffer_size(u64::from(STREAM_WINDOW))
             .incoming_buffer_size_total(u64::from(CONNECTION_WINDOW));
 
@@ -174,20 +169,20 @@ impl Listener {
             tokio::select! {
                 _ = shutdown.changed() => break,
                 _ = connections.join_next(), if !connections.is_empty() => {}
-                socket = tcp.accept(), if connections.len() < MAX_CONNECTIONS => {
+                socket = tcp.accept(), if connections.len() < limits::get().connections => {
                     let (socket, _) = socket?;
                     let tls = secure.as_ref().map(|secure| secure.tls.clone());
                     let router = tcp_router.clone();
                     let shutdown = shutdown.clone();
                     connections.spawn(async move {
-                        let _ = timeout(CONNECTION_TIMEOUT, serve_tcp(socket, tls, router, shutdown)).await;
+                        let _ = timeout(limits::get().lifetime, serve_tcp(socket, tls, router, shutdown)).await;
                     });
                 }
-                Some(incoming) = accept_quic(secure.as_ref()), if connections.len() < MAX_CONNECTIONS => {
+                Some(incoming) = accept_quic(secure.as_ref()), if connections.len() < limits::get().connections => {
                     let router = router.clone();
                     let shutdown = shutdown.clone();
                     connections.spawn(async move {
-                        let _ = timeout(CONNECTION_TIMEOUT, http3::serve(incoming, router, shutdown)).await;
+                        let _ = timeout(limits::get().lifetime, http3::serve(incoming, router, shutdown)).await;
                     });
                 }
             }
@@ -197,7 +192,12 @@ impl Listener {
         if let Some(secure) = &secure {
             secure.quic.set_server_config(None);
         }
-        while connections.join_next().await.is_some() {}
+        if timeout(limits::get().drain, async {
+            while connections.join_next().await.is_some() {}
+        }).await.is_err() {
+            connections.abort_all();
+            while connections.join_next().await.is_some() {}
+        }
         Ok(())
     }
 }
@@ -220,12 +220,12 @@ async fn serve_tcp(
     let mut http = auto::Builder::new(TokioExecutor::new());
     http.http1()
         .timer(TokioTimer::new())
-        .header_read_timeout(HEADER_TIMEOUT)
-        .max_buf_size(MAX_HEADERS as usize)
+        .header_read_timeout(limits::get().headers)
+        .max_buf_size(limits::get().header_bytes as usize)
         .keep_alive(false);
     http.http2()
-        .max_concurrent_streams(MAX_STREAMS)
-        .max_header_list_size(MAX_HEADERS)
+        .max_concurrent_streams(limits::get().streams)
+        .max_header_list_size(limits::get().header_bytes)
         .initial_stream_window_size(STREAM_WINDOW)
         .initial_connection_window_size(CONNECTION_WINDOW)
         .max_send_buf_size(STREAM_WINDOW as usize);
@@ -233,7 +233,7 @@ async fn serve_tcp(
     match tls {
         Some(tls) => {
             let socket = tokio::select! {
-                result = timeout(HANDSHAKE_TIMEOUT, tls.accept(socket)) => {
+                result = timeout(limits::get().handshake, tls.accept(socket)) => {
                     let Ok(Ok(socket)) = result else { return };
                     socket
                 }

@@ -1,5 +1,6 @@
 mod balancer;
 mod certbot;
+mod limits;
 mod transport;
 mod vhost;
 
@@ -30,9 +31,9 @@ use vhost::Vhosts;
 
 const STREAM_PATH: &str = "/_aperture/stream";
 const HEALTH_PATH: &str = "/healthz";
-const MAX_BODY_BYTES: usize = 1024 * 1024;
 
 fn main() -> Result<ExitCode, Box<dyn Error>> {
+    limits::configure()?;
     let databases = DatabaseManager::from_env().map_err(|error| error.to_string())?;
     let app = Application::configure()
         .replace_env(Env::default())
@@ -264,13 +265,13 @@ async fn stream_fixture(request: Request) -> Response {
     if body
         .size_hint()
         .upper()
-        .is_some_and(|bytes| bytes > MAX_BODY_BYTES as u64)
+        .is_some_and(|bytes| bytes > limits::get().body_bytes as u64)
     {
         return StatusCode::PAYLOAD_TOO_LARGE.into_response();
     }
 
     // Poll request data only as the HTTP response consumes it.
-    let body = Body::new(Limited::new(body, MAX_BODY_BYTES));
+    let body = Body::new(Limited::new(body, limits::get().body_bytes));
     let data = Body::from_stream(body.into_data_stream());
     ([(header::CONTENT_TYPE, "application/octet-stream")], data).into_response()
 }
