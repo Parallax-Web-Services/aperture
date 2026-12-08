@@ -175,9 +175,28 @@ async fn serve(app: Application) -> Result<(), Box<dyn Error>> {
     let admin_listener = Listener::bind(loopback, admin_port, tls.as_ref()).await?;
 
     let acme = match (&certbot, &registry) {
-        (Some(_), Some(registry)) => {
+        (Some(certs), Some(registry)) => {
+            let redirect_port = match env::var("APERTURE_HTTPS_REDIRECTS") {
+                Err(VarError::NotPresent) => true,
+                Ok(value) if value == "on" => true,
+                Ok(value) if value == "off" => false,
+                _ => return Err("APERTURE_HTTPS_REDIRECTS must be on or off".into()),
+            };
+            let redirect_port = if redirect_port {
+                let public_port = if env::var_os("APERTURE_HTTPS_PUBLIC_PORT").is_some() {
+                    port("APERTURE_HTTPS_PUBLIC_PORT")?
+                } else {
+                    443
+                };
+                if public_port == 0 {
+                    return Err("APERTURE_HTTPS_PUBLIC_PORT must be nonzero".into());
+                }
+                Some(public_port)
+            } else {
+                None
+            };
             let listener = Listener::bind(stream_ip, port("APERTURE_ACME_PORT")?, None).await?;
-            Some((listener, registry.mount(Router::new(), None)))
+            Some((listener, registry.mount_acme(certs.clone(), redirect_port)))
         }
         _ if env::var_os("APERTURE_ACME_PORT").is_some() => {
             return Err("APERTURE_ACME_PORT requires APERTURE_CERTBOT_LIVE_DIR".into());

@@ -45,14 +45,14 @@ def apply_zhql(request: str) -> Registration:
         raise ToolError(EXPECTED)
     binding = via == ["bind vhost"]
     site_phrase = "to site" if binding else "for site"
-    site, issue = None, False
+    site, issue = None, None
     for clause in clauses[1:]:
         if clause["type"] != "with" or len(clause["items"]) != 1:
             raise ToolError(EXPECTED)
         value = clause["items"][0]
         if [entry["phrase"] for entry in clause.get("via", [])] == [site_phrase] and site is None:
             site = value
-        elif not binding and not clause.get("via") and value.lower() == "certbot" and not issue:
+        elif not binding and not clause.get("via") and value.lower() == "certbot" and issue is None:
             issue = True
         else:
             raise ToolError(EXPECTED)
@@ -63,8 +63,8 @@ def apply_zhql(request: str) -> Registration:
     return add_vhost(first["ref"], site, issue)
 
 
-def add_vhost(hostname: str, site: str | None = None, certbot: bool = False) -> Registration:
-    """Register a DNS hostname for a configured site, or omit site to park it. Set certbot to request its certificate."""
+def add_vhost(hostname: str, site: str | None = None, certbot: bool | None = None) -> Registration:
+    """Register a DNS hostname or park it. Managed public-looking names request Certbot by default; set certbot=false to skip issuance."""
     return run_vhost("vhost:add", hostname, site, certbot)
 
 
@@ -73,9 +73,24 @@ def bind_vhost(hostname: str, site: str) -> Registration:
     return run_vhost("vhost:bind", hostname, site, False)
 
 
-def run_vhost(subcommand: str, hostname: str, site: str | None, certbot: bool) -> Registration:
+def automatic_issuance(hostname: str) -> bool:
+    policy = os.environ.get("APERTURE_CERTBOT_AUTO_ISSUE", "on")
+    if policy not in ("on", "off"):
+        raise ToolError("APERTURE_CERTBOT_AUTO_ISSUE must be on or off")
+    if policy == "off" or not os.environ.get("APERTURE_CERTBOT_LIVE_DIR"):
+        return False
+    # This is a local-name exclusion policy, not a proof of public DNS ownership.
+    # Certbot and its selected CA still perform normal domain validation.
+    name = hostname.rstrip(".").lower()
+    local_suffixes = {"test", "localhost", "local", "invalid", "example", "internal", "arpa", "onion", "alt"}
+    return "." in name and name.rsplit(".", 1)[-1] not in local_suffixes
+
+
+def run_vhost(subcommand: str, hostname: str, site: str | None, certbot: bool | None) -> Registration:
     if not 1 <= len(hostname) <= 254 or "\x00" in hostname:
         raise ToolError("Expected an exact ASCII DNS hostname")
+    if certbot is None:
+        certbot = automatic_issuance(hostname)
     if not SLOTS.acquire(blocking=False):
         raise ToolError("Four vhost operations are already running")
     try:
@@ -128,7 +143,7 @@ def serve_mcp():
     server = MCPServer("Aperture vhosts")
 
     @server.tool(name="add_vhost", description=add_vhost.__doc__)
-    def register(hostname: str, site: str | None = None, certbot: StrictBool = False) -> Registration:
+    def register(hostname: str, site: str | None = None, certbot: StrictBool | None = None) -> Registration:
         return add_vhost(hostname, site, certbot)
 
     server.tool()(apply_zhql)

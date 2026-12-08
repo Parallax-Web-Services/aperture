@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use laravel::axum::extract::{Request, State};
-use laravel::axum::http::{StatusCode, header, uri::Authority};
+use laravel::axum::http::{HeaderValue, StatusCode, header, uri::Authority};
 use laravel::axum::response::{IntoResponse, Response};
 use laravel::axum::routing::get;
 use laravel::axum::{Extension, Router, middleware};
@@ -17,6 +17,7 @@ use serde::Serialize;
 use tower::ServiceExt;
 
 use crate::balancer::{self, Balancer};
+use crate::certbot::Certbot;
 use crate::transport::TlsServerName;
 
 const DIRECTORY: OFlags = OFlags::RDONLY
@@ -205,6 +206,19 @@ impl Vhosts {
     }
 
     pub fn mount(&self, base: Router, pool: Option<Arc<Balancer>>) -> Router {
+        self.mount_routes(base, pool, None)
+    }
+
+    pub fn mount_acme(&self, certs: Arc<Certbot>, redirect_port: Option<u16>) -> Router {
+        self.mount_routes(Router::new(), None, redirect_port.map(|port| (certs, port)))
+    }
+
+    fn mount_routes(
+        &self,
+        base: Router,
+        pool: Option<Arc<Balancer>>,
+        redirect: Option<(Arc<Certbot>, u16)>,
+    ) -> Router {
         let mut hosted = Router::new().route("/.well-known/acme-challenge/{token}", get(challenge));
         if pool.is_some() {
             hosted = hosted.route("/", get(parked));
@@ -214,6 +228,7 @@ impl Vhosts {
                 registry: self.clone(),
                 hosted,
                 pool,
+                redirect,
             },
             select_host,
         ))
@@ -242,6 +257,7 @@ struct HostRoutes {
     registry: Vhosts,
     hosted: Router,
     pool: Option<Arc<Balancer>>,
+    redirect: Option<(Arc<Certbot>, u16)>,
 }
 
 #[derive(Clone)]
@@ -365,6 +381,29 @@ async fn select_host(
     };
     if tls_name == Some(None) {
         return StatusCode::MISDIRECTED_REQUEST.into_response();
+    }
+    if !is_challenge {
+        if let Some((certs, port)) = &routes.redirect {
+            // Never redirect unknown hosts or issue certificates based on request headers.
+            // A registered host without a loaded managed lineage remains pending.
+            if !certs.has_managed_certificate(&name) {
+                return (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    [(header::RETRY_AFTER, "60"), (header::CACHE_CONTROL, "no-store")],
+                ).into_response();
+            }
+            let Some(path) = request.uri().path_and_query().map(|p| p.as_str()) else {
+                return StatusCode::BAD_REQUEST.into_response();
+            };
+            if !path.starts_with('/') {
+                return StatusCode::BAD_REQUEST.into_response();
+            }
+            let authority = if *port == 443 { name.clone() } else { format!("{name}:{port}") };
+            let Ok(location) = HeaderValue::from_str(&format!("https://{authority}{path}")) else {
+                return StatusCode::BAD_REQUEST.into_response();
+            };
+            return (StatusCode::PERMANENT_REDIRECT, [(header::LOCATION, location)]).into_response();
+        }
     }
     if !is_challenge && let (Some(pool), Some(site)) = (routes.pool, site) {
         return balancer::proxy_request(pool, request, Some(&site)).await;

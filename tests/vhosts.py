@@ -348,6 +348,7 @@ class VirtualHosts(unittest.TestCase):
         names = ("one.test", "two.test")
         for name in names:
             self.add(name).check_returncode()
+            self.assertEqual(request(ports["acme"], "GET", "/", {"Host": name})[0], 503)
             certificate(live / name, name)
         server.send_signal(signal.SIGHUP)
         self.assertIn("certificates reloaded", line(server.stderr))
@@ -362,7 +363,8 @@ class VirtualHosts(unittest.TestCase):
         server.send_signal(signal.SIGHUP)
         self.assertIn("reload rejected", line(server.stderr))
         self.assertEqual(tls_request(ports["stream"], name, ca)[0], serial)
-        self.assertEqual(request(ports["acme"], "GET", "/", {"Host": name})[0], 404)
+        self.assertEqual(request(ports["acme"], "GET", "/", {"Host": name})[0], 308)
+        self.assertEqual(request(ports["acme"], "GET", "/", {"Host": "unknown.test"})[0], 404)
 
 
 if __name__ == "__main__":

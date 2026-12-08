@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::fs;
 use std::io;
 use std::path::PathBuf;
@@ -13,8 +14,14 @@ use crate::vhost::{Vhosts, hostname};
 pub struct Certbot {
     registry: Vhosts,
     live: PathBuf,
-    current: RwLock<ResolvesServerCertUsingSni>,
+    current: RwLock<Snapshot>,
     fallback: Option<Arc<CertifiedKey>>,
+}
+
+#[derive(Debug)]
+struct Snapshot {
+    resolver: ResolvesServerCertUsingSni,
+    names: BTreeSet<String>,
 }
 
 impl Certbot {
@@ -37,14 +44,20 @@ impl Certbot {
             registry: registry.clone(),
             live,
             fallback,
-            current: RwLock::new(ResolvesServerCertUsingSni::new()),
+            current: RwLock::new(Snapshot {
+                resolver: ResolvesServerCertUsingSni::new(),
+                names: BTreeSet::new(),
+            }),
         };
         certbot.reload()?;
         Ok(Some(Arc::new(certbot)))
     }
 
     pub fn reload(&self) -> io::Result<()> {
-        let mut next = ResolvesServerCertUsingSni::new();
+        let mut next = Snapshot {
+            resolver: ResolvesServerCertUsingSni::new(),
+            names: BTreeSet::new(),
+        };
         for entry in fs::read_dir(&self.live)? {
             let entry = entry?;
             let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
@@ -60,11 +73,17 @@ impl Certbot {
             }
             let lineage = entry.path();
             let key = load_key(&lineage.join("fullchain.pem"), &lineage.join("privkey.pem"))?;
-            next.add(&name, key)
+            next.resolver.add(&name, key)
                 .map_err(|e| io::Error::other(format!("Certbot lineage {name}: {e}")))?;
+            next.names.insert(name);
         }
         *self.current.write().expect("certificate snapshot lock") = next;
         Ok(())
+    }
+
+    // The names and serving resolver are published under the same snapshot lock.
+    pub fn has_managed_certificate(&self, name: &str) -> bool {
+        self.current.read().expect("certificate snapshot lock").names.contains(name)
     }
 }
 
@@ -73,6 +92,7 @@ impl ResolvesServerCert for Certbot {
         self.current
             .read()
             .expect("certificate snapshot lock")
+            .resolver
             .resolve(hello)
             .or_else(|| self.fallback.clone())
     }
