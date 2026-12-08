@@ -206,6 +206,7 @@ dependencies = [
  "async-stream",
  "base64 0.22.1",
  "bytes",
+ "flate2",
  "foundationdb",
  "futures-core",
  "h3",

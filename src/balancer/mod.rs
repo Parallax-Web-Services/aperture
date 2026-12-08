@@ -1,3 +1,4 @@
+mod compression;
 mod fabric;
 mod fastcgi;
 pub(super) mod readiness;
@@ -72,6 +73,8 @@ struct BackendConfig {
     tls: Option<upstream::BackendTls>,
     #[serde(default)]
     websocket: bool,
+    #[serde(default)]
+    compress_public: bool,
     #[serde(default = "health_path")]
     health_path: String,
     node_id: Option<String>,
@@ -87,6 +90,7 @@ struct Backend {
     probe: Uri,
     application_host: Option<HeaderValue>,
     websocket: bool,
+    compress_public: bool,
     node: Option<String>,
 }
 
@@ -288,6 +292,7 @@ impl Balancer {
                 probe,
                 application_host,
                 websocket: entry.websocket,
+                compress_public: entry.compress_public,
                 node: entry.node_id,
             });
         }
@@ -634,6 +639,7 @@ pub(super) async fn proxy_request(
     let Some(mut dispatch) = pool.reserve(&request, site, handshake.is_some()) else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
+    let compression = compression::Policy::capture(&request, pool.backends[dispatch.index].compress_public && handshake.is_none());
     let tunnel = if let Some(handshake) = handshake {
         let Some(sender) = request.extensions().get::<crate::transport::TunnelSender>().cloned() else {
             return StatusCode::NOT_IMPLEMENTED.into_response();
@@ -683,6 +689,7 @@ pub(super) async fn proxy_request(
         return StatusCode::BAD_GATEWAY.into_response();
     }
     let (mut parts, body) = response.into_parts();
+    let declared_trailers = parts.headers.contains_key(header::TRAILER);
     if parts.status.is_client_error() || parts.status.is_server_error() {
         parts.extensions.insert(aperture::pages::OriginError);
     }
@@ -692,6 +699,7 @@ pub(super) async fn proxy_request(
         dispatch.outcome = "failed";
         return StatusCode::BAD_GATEWAY.into_response();
     }
+    let body = compression.apply(&mut parts, body, declared_trailers);
     let code = parts.status.as_u16();
     {
         let mut state = pool.lock();
