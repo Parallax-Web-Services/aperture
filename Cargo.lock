@@ -204,6 +204,7 @@ version = "0.1.0"
 dependencies = [
  "aerospike",
  "async-stream",
+ "base64 0.22.1",
  "bytes",
  "foundationdb",
  "futures-core",
@@ -223,6 +224,7 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
+ "sha1",
  "sqlx",
  "tempfile",
  "thiserror",

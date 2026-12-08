@@ -53,7 +53,7 @@ Point `APERTURE_BALANCER_CONFIG` at an operator-managed JSON file and restart Ap
 - An optional `nucleus` object sets `map_address` to the local resource map socket address, `token_env` to the variable holding its bearer token, and `fabric_id` and `viewer_node_id` to the expected full identities. Add the enrolled `node_id` to every backend in that pool. The operator supplies the service-address mapping. The resource map supplies membership and heartbeat state. The two inputs authorize routing only in combination with a passing application probe.
 - Health and membership refresh in the background. Selection reads local state. Fresh HTTP probes last six seconds. A fabric view expires six seconds after collection and its online receipt is capped at ten seconds. Repeating a view cannot extend its validity. Revocation, invalid identity, and authorization denial remove eligibility on observation. An unreachable map can use the last accepted view until expiry.
 - A pool supports up to 32 backends with 1–64 concurrent application requests per backend. Exhausted or unavailable capacity returns 503. A failed upstream exchange returns 502 unless the request exceeded its body limit. Aperture makes one upstream attempt per request. An interrupted write can have committed.
-- The current profile limits request bodies to 1 MiB, upstream connection and response-header acquisition to three seconds, and connection lifetime to 15 seconds. It preserves the request path, query, and body bytes, removes hop-by-hop headers, sets the Host for HTTP origins, and discards untrusted forwarding headers. CONNECT, protocol upgrades, general WebSocket forwarding, and Apache configuration parsing remain outside this profile.
+- The current profile limits request bodies to 1 MiB, upstream connection and response-header acquisition to three seconds, and connection lifetime to 15 seconds. It preserves the request path, query, and body bytes, removes hop-by-hop headers, sets the Host for HTTP origins, and discards untrusted forwarding headers. General CONNECT, non-WebSocket protocol upgrades, HTTP/2 and HTTP/3 extended CONNECT, and Apache configuration parsing remain outside this profile. The opt-in HTTP/1.1 WebSocket profile below is implemented in source but not yet qualified.
 
 ## Drain and replace a worker
 
@@ -96,3 +96,31 @@ With the Python HTTP test dependencies installed, run the additional integration
 ```sh
 python3 tests/load_balancer.py -v
 ```
+
+
+## HTTP/1.1 WebSocket forwarding
+
+Source implementation, not compiled or integration-tested in this round. Enable the profile on a named or default HTTP backend by setting `"websocket": true` in its backend configuration. For example, a named site with a private WebSocket origin:
+
+```json
+{
+  "mode": "least_connections",
+  "max_in_flight_per_backend": 16,
+  "backends": [
+    {
+      "name": "realtime-1",
+      "site": "realtime",
+      "address": "127.0.0.1:9001",
+      "websocket": true
+    }
+  ]
+}
+```
+
+Normal HTTP requests retain their original routing. Upgrade requests select only enabled HTTP backends in the requested site and pass through the same health, membership, capacity, host and TLS checks. FastCGI backends cannot enable this setting. Existing cookies, Origin and authorization fields pass through the normal header sanitizer; the application remains responsible for WebSocket authentication and origin policy.
+
+The gateway checks the HTTP/1.1 GET handshake, version, nonce, origin's 101 acceptance hash and selected subprotocol. Invalid upgrades are rejected. Extension negotiation is disabled in this profile; the origin must accept uncompressed WebSocket connections. Frames are opaque and relayed with bounded bidirectional buffers, not parsed by the gateway. The application must enforce message-size and message-rate limits. Unsolicited upgrades, arbitrary CONNECT, HTTP/2 extended CONNECT and HTTP/3 WebSockets are unsupported.
+
+An upgraded socket retains its listener connection slot and the backend's in-flight reservation until it closes or reaches the configured connection lifetime. Increase `APERTURE_CONNECTION_TIMEOUT_SECS` from its existing 15-second default for longer sessions; it remains an absolute deadline rather than an idle timeout. The upgrade handshake is limited by the normal upstream deadlines. Worker drain prevents new sessions but does not forcibly drop an authorized existing session; the worker operator's drain command may time out if sessions remain. Gateway shutdown cancels tunnels, and fabric revocation/expiry cuts off existing tunnels on a periodic membership check. No reconnect, replay or session migration is provided by transparent proxying.
+
+The status view counts the 101 reply and holds a backend activity entry labeled websocket while the tunnel is open. Completed relay bytes are recorded after a clean copy completes; aborted tunnels may have incomplete byte accounting. Native application WebSocket sessions, HTTP/2/3 upgrades, configurable idle limits, extension qualification and conformance/failure testing remain separate.

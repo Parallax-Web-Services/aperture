@@ -3,6 +3,7 @@ mod fastcgi;
 pub(super) mod readiness;
 mod status;
 mod upstream;
+mod websocket;
 pub(super) mod worker;
 
 use std::collections::{BTreeMap, HashSet, VecDeque};
@@ -69,6 +70,8 @@ struct BackendConfig {
     php_fpm_socket: Option<PathBuf>,
     application_host: Option<String>,
     tls: Option<upstream::BackendTls>,
+    #[serde(default)]
+    websocket: bool,
     #[serde(default = "health_path")]
     health_path: String,
     node_id: Option<String>,
@@ -83,6 +86,7 @@ struct Backend {
     target: BackendTarget,
     probe: Uri,
     application_host: Option<HeaderValue>,
+    websocket: bool,
     node: Option<String>,
 }
 
@@ -241,6 +245,9 @@ impl Balancer {
                 (None, Some(path), None) => BackendTarget::Php(fastcgi::Endpoint::new(path)?),
                 _ => return Err("configure one HTTP address or one local PHP-FPM socket per backend; TLS applies to HTTP addresses".into()),
             };
+            if entry.websocket && !matches!(&target, BackendTarget::Http(_)) {
+                return Err("websocket requires an HTTP backend".into());
+            }
             if let Some(site) = &entry.site
                 && (!crate::vhost::valid_site(site)
                     || std::env::var_os("APERTURE_VHOST_DIR").is_none())
@@ -280,6 +287,7 @@ impl Balancer {
                 target,
                 probe,
                 application_host,
+                websocket: entry.websocket,
                 node: entry.node_id,
             });
         }
@@ -465,7 +473,7 @@ impl Balancer {
         }
     }
 
-    fn reserve(self: &Arc<Self>, request: &Request, site: Option<&str>) -> Option<Dispatch> {
+    fn reserve(self: &Arc<Self>, request: &Request, site: Option<&str>, websocket: bool) -> Option<Dispatch> {
         let mut state = self.lock();
         state.requests += 1;
         let now = Instant::now();
@@ -473,6 +481,7 @@ impl Balancer {
         let mut eligible = (0..len)
             .map(|o| (state.next + o) % len)
             .filter(|&i| self.backends[i].site.as_deref() == site)
+            .filter(|&i| !websocket || self.backends[i].websocket)
             .filter(|&i| self.routing(&state, i, now) == "available");
         let selected = match self.mode {
             Mode::RoundRobin => eligible.next(),
@@ -603,12 +612,13 @@ fn prepare_proxy_headers(
 
 pub(super) async fn proxy_request(
     pool: Arc<Balancer>,
-    request: Request,
+    mut request: Request,
     site: Option<&str>,
 ) -> Response {
-    if request.method() == Method::CONNECT || request.headers().contains_key(header::UPGRADE) {
-        return StatusCode::NOT_IMPLEMENTED.into_response();
-    }
+    let handshake = match websocket::Handshake::from_request(&request) {
+        Ok(value) => value,
+        Err(status) => return status.into_response(),
+    };
     if request.uri().path() == "/server-status" {
         return StatusCode::NOT_FOUND.into_response();
     }
@@ -621,8 +631,17 @@ pub(super) async fn proxy_request(
     {
         return StatusCode::PAYLOAD_TOO_LARGE.into_response();
     }
-    let Some(mut dispatch) = pool.reserve(&request, site) else {
+    let Some(mut dispatch) = pool.reserve(&request, site, handshake.is_some()) else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    let tunnel = if let Some(handshake) = handshake {
+        let Some(sender) = request.extensions().get::<crate::transport::TunnelSender>().cloned() else {
+            return StatusCode::NOT_IMPLEMENTED.into_response();
+        };
+        let client = hyper::upgrade::on(&mut request);
+        Some((handshake, sender, client))
+    } else {
+        None
     };
     let (mut parts, body) = request.into_parts();
     let index = dispatch.index;
@@ -632,6 +651,11 @@ pub(super) async fn proxy_request(
     };
     if parts.uri.path_and_query().is_none() {
         return StatusCode::BAD_REQUEST.into_response();
+    }
+    if let Some((handshake, _, _)) = &tunnel {
+        if handshake.prepare(&mut parts.headers).is_err() {
+            return StatusCode::BAD_REQUEST.into_response();
+        }
     }
     let req = Request::from_parts(parts, Body::new(Limited::new(body, body_limit)));
     let response = match pool.backends[index].target.send(req, public_host).await {
@@ -651,6 +675,13 @@ pub(super) async fn proxy_request(
             return StatusCode::BAD_GATEWAY.into_response();
         }
     };
+    if response.status() == StatusCode::SWITCHING_PROTOCOLS {
+        if let Some((handshake, sender, client)) = tunnel {
+            return websocket::finish(handshake, sender, client, response, dispatch);
+        }
+        dispatch.outcome = "failed";
+        return StatusCode::BAD_GATEWAY.into_response();
+    }
     let (mut parts, body) = response.into_parts();
     if parts.status.is_client_error() || parts.status.is_server_error() {
         parts.extensions.insert(aperture::pages::OriginError);

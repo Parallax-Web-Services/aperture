@@ -123,7 +123,7 @@ async fn send(
         .await?;
     // One request per connection. Never replay a request on a new connection.
     let connection = ConnectionTask(tokio::spawn(async move {
-        let _ = timeout(crate::limits::get().lifetime, connection).await;
+        let _ = timeout(crate::limits::get().lifetime, connection.with_upgrades()).await;
     }));
     Ok(sender.send_request(req).await?.map(|body| UpstreamBody {
         body,

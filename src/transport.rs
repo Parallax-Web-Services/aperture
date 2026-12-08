@@ -2,9 +2,11 @@ mod http3;
 
 use std::env;
 use std::error::Error;
+use std::future::Future;
 use std::io;
 use std::net::IpAddr;
 use std::path::Path;
+use std::pin::Pin;
 use std::sync::Arc;
 
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
@@ -20,7 +22,7 @@ use rustls::server::ResolvesServerCert;
 use rustls::sign::CertifiedKey;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 use tokio_rustls::TlsAcceptor;
@@ -40,6 +42,19 @@ pub struct TlsServerName(pub Option<String>);
 
 #[derive(Clone, Copy)]
 pub struct ClientAddress(pub std::net::SocketAddr);
+
+type Tunnel = Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
+
+/// The connection task owns the upgraded transport. A handler can schedule
+/// exactly one tunnel, but cannot detach it from listener admission or shutdown.
+#[derive(Clone)]
+pub struct TunnelSender(mpsc::Sender<Tunnel>);
+
+impl TunnelSender {
+    pub fn attach(&self, tunnel: impl Future<Output = ()> + Send + 'static) -> Result<(), ()> {
+        self.0.try_send(Box::pin(tunnel)).map_err(|_| ())
+    }
+}
 
 pub fn configured_key() -> Result<Option<Arc<CertifiedKey>>, Box<dyn Error>> {
     let (cert, key) = match (
@@ -239,21 +254,18 @@ async fn serve_tcp(
                 }
                 _ = shutdown.changed() => return,
             };
-            let http = if socket.get_ref().1.alpn_protocol() == Some(b"h2") {
-                http.http2_only()
-            } else {
-                http.http1_only()
-            };
+            let h2 = socket.get_ref().1.alpn_protocol() == Some(b"h2");
             let name = TlsServerName(socket.get_ref().1.server_name().map(str::to_owned));
             drive_tcp(
                 http,
                 socket,
                 router.layer(laravel::axum::Extension(name)),
                 shutdown,
+                Some(h2),
             )
             .await;
         }
-        None => drive_tcp(http, socket, router, shutdown).await,
+        None => drive_tcp(http, socket, router, shutdown, None).await,
     }
 }
 
@@ -262,14 +274,48 @@ async fn drive_tcp(
     socket: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
     router: Router,
     mut shutdown: watch::Receiver<()>,
+    negotiated_h2: Option<bool>,
 ) {
-    let connection = http.serve_connection(TokioIo::new(socket), TowerToHyperService::new(router));
-    tokio::pin!(connection);
-    tokio::select! {
-        _ = &mut connection => {}
-        _ = shutdown.changed() => {
-            connection.as_mut().graceful_shutdown();
-            let _ = connection.await;
+    let (sender, mut receiver) = mpsc::channel(1);
+    let router = router.layer(laravel::axum::Extension(TunnelSender(sender)));
+    let service = TowerToHyperService::new(router);
+    // Hyper's auto builder ignores http1_only/http2_only for upgradeable
+    // connections. Keep TLS ALPN strict by using explicit protocol drivers.
+    macro_rules! drive {
+        ($connection:expr) => {{
+            let connection = $connection;
+            tokio::pin!(connection);
+            tokio::select! {
+                result = &mut connection => result.is_ok(),
+                _ = shutdown.changed() => {
+                    connection.as_mut().graceful_shutdown();
+                    let _ = connection.await;
+                    false
+                }
+            }
+        }};
+    }
+    let completed = match negotiated_h2 {
+        Some(true) => {
+            let http = http.http2_only();
+            drive!(http.serve_connection(TokioIo::new(socket), service))
+        }
+        Some(false) => {
+            let mut http = hyper::server::conn::http1::Builder::new();
+            http.timer(TokioTimer::new())
+                .header_read_timeout(limits::get().headers)
+                .max_buf_size(limits::get().header_bytes as usize)
+                .keep_alive(false);
+            drive!(http.serve_connection(TokioIo::new(socket), service).with_upgrades())
+        }
+        None => drive!(http.serve_connection_with_upgrades(TokioIo::new(socket), service)),
+    };
+    if completed && let Ok(tunnel) = receiver.try_recv() {
+        // Still inside the same listener task and its absolute lifetime limit.
+        // Stop immediately on gateway shutdown; the peer can reconnect elsewhere.
+        tokio::select! {
+            _ = tunnel => {}
+            _ = shutdown.changed() => {}
         }
     }
 }
