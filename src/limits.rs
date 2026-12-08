@@ -69,3 +69,50 @@ pub fn configure() -> io::Result<()> {
 pub fn get() -> &'static Limits {
     LIMITS.get_or_init(Limits::default)
 }
+
+
+#[derive(Clone, Copy)]
+pub struct RequestTimeouts {
+    pub connect: Duration,
+    pub response: Duration,
+    pub request: Duration,
+}
+
+impl Default for RequestTimeouts {
+    fn default() -> Self {
+        let limits = get();
+        Self {
+            connect: limits.upstream_connect,
+            response: limits.upstream_response,
+            request: limits.lifetime,
+        }
+    }
+}
+
+/// Optional named-site limits may tighten, but never exceed, gateway ceilings.
+#[derive(serde::Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct SiteTimeouts {
+    pub upstream_connect_secs: Option<u64>,
+    pub upstream_response_secs: Option<u64>,
+    pub request_lifetime_secs: Option<u64>,
+}
+
+impl SiteTimeouts {
+    pub fn resolve(&self) -> io::Result<RequestTimeouts> {
+        fn bounded(name: &str, value: Option<u64>, ceiling: Duration) -> io::Result<Duration> {
+            match value {
+                None => Ok(ceiling),
+                Some(n) if n > 0 && n <= ceiling.as_secs() => Ok(Duration::from_secs(n)),
+                _ => Err(io::Error::new(io::ErrorKind::InvalidInput,
+                    format!("{name} must be positive and no greater than {} seconds", ceiling.as_secs()))),
+            }
+        }
+        let global = RequestTimeouts::default();
+        Ok(RequestTimeouts {
+            connect: bounded("upstream_connect_secs", self.upstream_connect_secs, global.connect)?,
+            response: bounded("upstream_response_secs", self.upstream_response_secs, global.response)?,
+            request: bounded("request_lifetime_secs", self.request_lifetime_secs, global.request)?,
+        })
+    }
+}

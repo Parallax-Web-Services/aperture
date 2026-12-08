@@ -9,6 +9,7 @@ pub(super) mod worker;
 
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::fs::File;
+use std::future::Future;
 use std::io::Read;
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -33,6 +34,7 @@ use tokio::sync::watch;
 use tokio::task::JoinSet;
 
 use upstream::{Failure, Target};
+use crate::limits::{RequestTimeouts, SiteTimeouts};
 
 const MAX_SERVERS: usize = 32;
 const PROBE_INTERVAL: Duration = Duration::from_secs(1);
@@ -56,6 +58,8 @@ struct Config {
     nucleus: Option<fabric::Config>,
     #[serde(default)]
     site_body_limits: BTreeMap<String, usize>,
+    #[serde(default)]
+    site_timeouts: BTreeMap<String, SiteTimeouts>,
     backends: Vec<BackendConfig>,
 }
 fn default_limit() -> usize {
@@ -107,7 +111,7 @@ impl BackendTarget {
         }
     }
 
-    async fn send(&self, mut req: Request, host: Option<HeaderValue>) -> Result<Response, Failure> {
+    async fn send(&self, mut req: Request, host: Option<HeaderValue>, timeouts: RequestTimeouts) -> Result<Response, Failure> {
         match self {
             Self::Http(target) => {
                 *req.uri_mut() = Uri::from(
@@ -118,15 +122,15 @@ impl BackendTarget {
                 );
                 *req.version_mut() = Version::HTTP_11;
                 req.extensions_mut().clear();
-                Ok(target.send_with_host(req, host).await?.map(Body::new))
+                Ok(target.send_with_host(req, host, timeouts).await?.map(Body::new))
             }
-            Self::Php(endpoint) => endpoint.send(req).await,
+            Self::Php(endpoint) => endpoint.send(req, timeouts).await,
         }
     }
 
     async fn ready(&self, path: &Uri, host: Option<HeaderValue>) -> bool {
         let probe = Request::get(path.clone()).body(Body::empty()).unwrap();
-        let Ok(Ok(reply)) = tokio::time::timeout(upstream::IO_TIMEOUT, self.send(probe, host)).await else {
+        let Ok(Ok(reply)) = tokio::time::timeout(upstream::IO_TIMEOUT, self.send(probe, host, RequestTimeouts::default())).await else {
             return false;
         };
         if !reply.status().is_success() {
@@ -190,6 +194,7 @@ pub struct Balancer {
     limit: usize,
     backends: Vec<Backend>,
     site_body_limits: BTreeMap<String, usize>,
+    site_timeouts: BTreeMap<String, RequestTimeouts>,
     source: Option<fabric::Source>,
     traffic: Mutex<Traffic>,
 }
@@ -219,6 +224,7 @@ impl Balancer {
             max_in_flight_per_backend: default_limit(),
             nucleus: None,
             site_body_limits: BTreeMap::new(),
+            site_timeouts: BTreeMap::new(),
             backends: Vec::new(),
         });
         if (enabled && config.backends.is_empty())
@@ -305,11 +311,19 @@ impl Balancer {
                 return Err(format!("site {site} uses the bounded PHP-FPM profile; its body limit cannot exceed 1 MiB").into());
             }
         }
+        let mut site_timeouts = BTreeMap::new();
+        for (site, limits) in config.site_timeouts {
+            if !backends.iter().any(|b| b.site.as_deref() == Some(site.as_str())) {
+                return Err(format!("site_timeouts references unknown site {site}").into());
+            }
+            site_timeouts.insert(site, limits.resolve()?);
+        }
         Ok(Arc::new(Self {
             started: Instant::now(),
             mode: config.mode,
             limit: config.max_in_flight_per_backend,
             site_body_limits: config.site_body_limits,
+            site_timeouts,
             traffic: Mutex::new(Traffic {
                 servers: (0..backends.len()).map(|_| Counters::default()).collect(),
                 next: 0,
@@ -340,6 +354,10 @@ impl Balancer {
         } else {
             limit
         }
+    }
+
+    fn timeouts(&self, site: Option<&str>) -> RequestTimeouts {
+        site.and_then(|name| self.site_timeouts.get(name).copied()).unwrap_or_default()
     }
 
     pub fn has_site(&self, site: &str) -> bool {
@@ -628,6 +646,8 @@ pub(super) async fn proxy_request(
         return StatusCode::NOT_FOUND.into_response();
     }
     let body_limit = pool.body_limit(site);
+    let timeouts = pool.timeouts(site);
+    let deadline = tokio::time::Instant::now() + timeouts.request;
     if request
         .body()
         .size_hint()
@@ -664,9 +684,13 @@ pub(super) async fn proxy_request(
         }
     }
     let req = Request::from_parts(parts, Body::new(Limited::new(body, body_limit)));
-    let response = match pool.backends[index].target.send(req, public_host).await {
-        Ok(response) => response,
-        Err(error) => {
+    let response = match tokio::time::timeout_at(deadline, pool.backends[index].target.send(req, public_host, timeouts)).await {
+        Err(_) => {
+            dispatch.outcome = "failed";
+            return StatusCode::GATEWAY_TIMEOUT.into_response();
+        }
+        Ok(Ok(response)) => response,
+        Ok(Err(error)) => {
             dispatch.outcome = "failed";
             let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(error.as_ref());
             while let Some(err) = cause {
@@ -676,6 +700,9 @@ pub(super) async fn proxy_request(
                 if err.is::<http_body_util::LengthLimitError>() {
                     return StatusCode::PAYLOAD_TOO_LARGE.into_response();
                 }
+                if err.is::<tokio::time::error::Elapsed>() {
+                    return StatusCode::GATEWAY_TIMEOUT.into_response();
+                }
                 cause = err.source();
             }
             return StatusCode::BAD_GATEWAY.into_response();
@@ -683,7 +710,7 @@ pub(super) async fn proxy_request(
     };
     if response.status() == StatusCode::SWITCHING_PROTOCOLS {
         if let Some((handshake, sender, client)) = tunnel {
-            return websocket::finish(handshake, sender, client, response, dispatch);
+            return websocket::finish(handshake, sender, client, response, dispatch, deadline);
         }
         dispatch.outcome = "failed";
         return StatusCode::BAD_GATEWAY.into_response();
@@ -718,6 +745,8 @@ pub(super) async fn proxy_request(
         Body::new(ObservedBody {
             inner: body,
             dispatch,
+            deadline: Box::pin(tokio::time::sleep_until(deadline)),
+            timed_out: false,
         }),
     )
 }
@@ -725,6 +754,8 @@ pub(super) async fn proxy_request(
 struct ObservedBody {
     inner: Body,
     dispatch: Dispatch,
+    deadline: Pin<Box<tokio::time::Sleep>>,
+    timed_out: bool,
 }
 impl HttpBody for ObservedBody {
     type Data = Bytes;
@@ -733,6 +764,19 @@ impl HttpBody for ObservedBody {
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Bytes>, Self::Error>>> {
+        if self.timed_out {
+            return Poll::Ready(None);
+        }
+        // Once response headers are sent, abort the stream rather than
+        // pretending that a 504 can replace the already-committed status.
+        if !self.inner.is_end_stream() && self.deadline.as_mut().poll(cx).is_ready() {
+            self.timed_out = true;
+            self.dispatch.outcome = "failed";
+            self.inner = Body::empty();
+            return Poll::Ready(Some(Err(laravel::axum::Error::new(
+                std::io::Error::new(std::io::ErrorKind::TimedOut, "site request deadline exceeded")
+            ))));
+        }
         let frame = Pin::new(&mut self.inner).poll_frame(cx);
         match &frame {
             Poll::Ready(Some(Ok(frame))) => {
@@ -750,7 +794,7 @@ impl HttpBody for ObservedBody {
         frame
     }
     fn is_end_stream(&self) -> bool {
-        self.inner.is_end_stream()
+        self.timed_out || self.inner.is_end_stream()
     }
     fn size_hint(&self) -> SizeHint {
         self.inner.size_hint()

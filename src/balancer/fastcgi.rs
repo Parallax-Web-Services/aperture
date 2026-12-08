@@ -53,12 +53,12 @@ impl Endpoint {
         &self.0
     }
 
-    pub async fn send(&self, request: Request) -> Result<Response, Failure> {
-        timeout(limits::get().upstream_response, self.exchange(request)).await?
+    pub async fn send(&self, request: Request, timeouts: limits::RequestTimeouts) -> Result<Response, Failure> {
+        timeout(timeouts.response, self.exchange(request, timeouts)).await?
     }
 
-    async fn exchange(&self, request: Request) -> Result<Response, Failure> {
-        let deadline = Instant::now() + limits::get().lifetime;
+    async fn exchange(&self, request: Request, timeouts: limits::RequestTimeouts) -> Result<Response, Failure> {
+        let deadline = Instant::now() + timeouts.request;
         let (parts, mut body) = request.into_parts();
         let declared = if let Some(value) = parts.headers.get(header::CONTENT_LENGTH) {
             Some(
@@ -90,7 +90,7 @@ impl Endpoint {
             }
         };
         let parameters = parameters(&parts, length)?;
-        let mut socket = timeout(limits::get().upstream_connect, UnixStream::connect(&self.0)).await??;
+        let mut socket = timeout(timeouts.connect, UnixStream::connect(&self.0)).await??;
         // RESPONDER, request ID 1, keep-connection flag clear. One attempt.
         write_record(&mut socket, BEGIN, &[0, 1, 0, 0, 0, 0, 0, 0]).await?;
         write_record(&mut socket, PARAMS, &parameters).await?;

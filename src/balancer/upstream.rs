@@ -86,24 +86,24 @@ impl Target {
     }
 
     pub async fn send(&self, request: Request<Body>) -> Result<Response<UpstreamBody>, Failure> {
-        self.send_with_host(request, None).await
+        self.send_with_host(request, None, crate::limits::RequestTimeouts::default()).await
     }
 
     pub(super) async fn send_with_host(
         &self,
         mut request: Request<Body>,
         host: Option<HeaderValue>,
+        timeouts: crate::limits::RequestTimeouts,
     ) -> Result<Response<UpstreamBody>, Failure> {
         request
             .headers_mut()
             .insert(header::HOST, host.unwrap_or_else(|| self.authority.clone()));
-        let limits = crate::limits::get();
-        timeout(limits.upstream_response, async {
-            let socket = timeout(limits.upstream_connect, TcpStream::connect(self.address)).await??;
+        timeout(timeouts.response, async {
+            let socket = timeout(timeouts.connect, TcpStream::connect(self.address)).await??;
             socket.set_nodelay(true)?;
             match &self.tls {
                 Some((tls, name)) => {
-                    let stream = timeout(limits.upstream_connect, tls.connect(name.clone(), socket)).await??;
+                    let stream = timeout(timeouts.connect, tls.connect(name.clone(), socket)).await??;
                     send(stream, request).await
                 }
                 None => send(socket, request).await,

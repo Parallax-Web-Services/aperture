@@ -159,6 +159,7 @@ pub(super) fn finish(
     client: OnUpgrade,
     mut response: Response,
     mut dispatch: Dispatch,
+    deadline: tokio::time::Instant,
 ) -> Response {
     if handshake.check_response(response.headers_mut()).is_err() {
         dispatch.outcome = "failed";
@@ -176,7 +177,9 @@ pub(super) fn finish(
             activity.outcome = "websocket";
         }
     }
-    if sender.attach(relay(client, origin, body, dispatch)).is_err() {
+    if sender.attach(async move {
+        let _ = tokio::time::timeout_at(deadline, relay(client, origin, body, dispatch)).await;
+    }).is_err() {
         return StatusCode::BAD_GATEWAY.into_response();
     }
     Response::from_parts(parts, Body::empty())
