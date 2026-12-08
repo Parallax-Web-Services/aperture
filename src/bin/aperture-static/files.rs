@@ -4,6 +4,8 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use aperture::encoding::{AcceptEncoding, compressible};
+
 use laravel::axum::{
     body::Body,
     http::{HeaderMap, Method, StatusCode, header, request::Parts},
@@ -116,6 +118,7 @@ fn precondition(
     modified: SystemTime,
     now: SystemTime,
     strong_date: bool,
+    etag: Option<&str>,
 ) -> Option<StatusCode> {
     let date_usable = strong_date || !headers.contains_key(header::RANGE);
     if let Some(value) = header_text(headers, header::IF_MATCH) {
@@ -128,7 +131,7 @@ fn precondition(
         return Some(StatusCode::PRECONDITION_FAILED);
     }
     if let Some(value) = header_text(headers, header::IF_NONE_MATCH) {
-        if value.trim() == "*" {
+        if value.trim() == "*" || etag.is_some_and(|tag| weak_etag_matches(value, tag)) {
             return Some(StatusCode::NOT_MODIFIED);
         }
     } else if date_usable
@@ -138,6 +141,30 @@ fn precondition(
         return Some(StatusCode::NOT_MODIFIED);
     }
     None
+}
+
+fn weak_etag_matches(value: &str, tag: &str) -> bool {
+    let tag = tag.strip_prefix("W/").unwrap_or(tag);
+    let mut quoted = false;
+    let mut start = 0;
+    for (i, byte) in value.bytes().enumerate() {
+        match byte {
+            b'"' => quoted = !quoted,
+            b',' if !quoted => {
+                let part = value[start..i].trim();
+                if part.strip_prefix("W/").unwrap_or(part) == tag {
+                    return true;
+                }
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    if quoted {
+        return false;
+    }
+    let part = value[start..].trim();
+    part.strip_prefix("W/").unwrap_or(part) == tag
 }
 
 enum Range {
@@ -239,17 +266,59 @@ fn serve_file(root: &File, parts: &Parts) -> Result<Response, StatusCode> {
         return Err(StatusCode::FORBIDDEN);
     }
     let mime = content_type(&path).ok_or(StatusCode::FORBIDDEN)?;
+    let encoding = AcceptEncoding::parse(&parts.headers).map_err(|_| StatusCode::BAD_REQUEST)?;
+    let mut selected = "identity";
+    let mut selected_quality = encoding.quality(selected);
+    let mut vary = false;
+    let source_modified = metadata.modified().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    if compressible(mime) {
+        // Candidates are opened and checked inside the same sandbox and root.
+        // Prefer br, zstd, gzip in that order for equal client weights.
+        for (coding, suffix) in [("br", ".br"), ("zstd", ".zst"), ("gzip", ".gz")] {
+            let mut variant_path = path.as_os_str().to_os_string();
+            variant_path.push(suffix);
+            let Ok(variant) = open_beneath(root, Path::new(&variant_path)) else { continue };
+            let Ok(info) = variant.metadata() else { continue };
+            if !info.is_file() || info.nlink() != 1 || info.len() == 0
+                || !info.modified().is_ok_and(|time| time >= source_modified)
+            {
+                continue;
+            }
+            vary = true;
+            let q = encoding.quality(coding);
+            if q > 0 && (q > selected_quality || (q == selected_quality && selected == "identity")) {
+                selected = coding;
+                selected_quality = q;
+                file = variant;
+                metadata = info;
+            }
+        }
+    }
+    if selected_quality == 0 {
+        return Ok((StatusCode::NOT_ACCEPTABLE, [(header::VARY, "Accept-Encoding")]).into_response());
+    }
     // HTTP dates have one-second precision.
     let now = SystemTime::now();
     let modified = metadata
         .modified()
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .max(source_modified)
         .clamp(UNIX_EPOCH, now);
     let modified = httpdate::HttpDate::from(modified);
     let mut response = Response::builder().header(header::LAST_MODIFIED, modified.to_string());
+    // Preserve the original Apache differential profile for assets with no
+    // variants. For negotiated assets use distinct weak representation tags.
+    let etag = vary.then(|| format!("W/\"{:x}-{:x}-{:x}-{:x}-{:x}-{selected}\"",
+        metadata.dev(), metadata.ino(), metadata.len(), metadata.mtime(), metadata.mtime_nsec()));
+    if let Some(tag) = &etag {
+        response = response.header(header::VARY, "Accept-Encoding").header(header::ETAG, tag.as_str());
+    }
+    if selected != "identity" {
+        response = response.header(header::CONTENT_ENCODING, selected);
+    }
     let modified = SystemTime::from(modified);
     let strong_date = now.duration_since(modified).unwrap_or_default().as_secs() >= 60;
-    if let Some(status) = precondition(&parts.headers, modified, now, strong_date) {
+    if let Some(status) = precondition(&parts.headers, modified, now, strong_date, etag.as_deref()) {
         return Ok(response.status(status).body(Body::empty()).unwrap());
     }
     let size = metadata.len();
