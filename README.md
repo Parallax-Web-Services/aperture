@@ -6,7 +6,7 @@ Aperture is both **Parallax's distributed web server** and **one Laravel Rust ap
 
 **Aperture’s first target is low-cost shared hosting.** A site owner should be able to bring a domain, move an existing WordPress, PHP or static site, and serve it over HTTPS. A hosting operator should be able to put several customers on one inexpensive server, limit what each site can consume, and restore one customer’s site from backup.
 
-The first hosting milestone is to migrate a WordPress site with its MySQL database and uploads, publish an update, then restore the site from backup while a neighboring site stays online. The current WordPress demo uses an Apache origin and disposable storage. [Shared-hosting milestone](docs/implementation-plan.md#first-shared-hosting-milestone) · [Current WordPress demo](docs/wordpress-magento.md)
+The first hosting milestone pairs Aperture with Parallax Control Panel (PCP), the cPanel replacement. The goal is for an operator to import a WordPress site through PCP and restore its database and uploads after the owner publishes an update. Aperture must keep a neighboring site online throughout. The current WordPress demo uses an Apache origin and disposable storage. [Panel integration and open requirements](docs/integration-contracts.md#parallax-control-panel) · [Shared-hosting milestone](docs/implementation-plan.md#first-shared-hosting-milestone) · [Current WordPress demo](docs/wordpress-magento.md)
 
 ## Current status
 
@@ -104,7 +104,7 @@ After the shared-hosting release, the following workloads have additional availa
 ```mermaid
 flowchart TB
     Visitors["Visitors, players and bidders"] --> Entry["Redundant public ingress"]
-    PCP["Positronic Control Plane"] -. "Site policy" .-> Nebula["Nebula orchestration"]
+    Policy["Positronic Control Plane"] -. "Site policy" .-> Nebula["Nebula orchestration"]
     subgraph A["Machine A"]
         RouterA["Aperture"] --> SiteA["Site sandbox: replica 1"]
         NA["Nucleus"] -. "Local lifecycle" .-> SiteA
@@ -114,6 +114,7 @@ flowchart TB
         NB["Nucleus"] -. "Local lifecycle" .-> SiteB
     end
     Entry --> RouterA
+    Panel["Parallax Control Panel"] -. "Local site operations" .-> RouterA
     Entry --> RouterB
     RouterA <-->|"Nebula private connectivity"| RouterB
     Nebula -. "Placement" .-> NA

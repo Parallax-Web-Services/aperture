@@ -16,6 +16,7 @@ The same identity and policy model covers HTTP requests, WebSocket sessions and 
 | Aperture database connectivity | Named connections to Valkey, YugabyteDB, FoundationDB, and Aerospike. Planned tenant-scoped bindings specify replication, recovery, and the commit boundary for each workload. | Each store has its own failure and resource boundary. Business logic runs with the application authority. |
 | Nucleus | Per-device execution, node identity, enrollment, inventory and local sandbox lifecycle | Reports local state and enforces the assigned workload boundary. |
 | Nebula | Cluster orchestration, placement, desired replica counts and private connectivity | Selects eligible capacity within the site owner's policy. |
+| Parallax Control Panel (PCP) | Hosting accounts, site inventory, migration, database provisioning, backups and operator workflows | Its host agent invokes bounded local operations. Aperture serves requests independently of the panel. [Single-host integration](integration-contracts.md#parallax-control-panel) |
 | Positronic Control Plane | Site-facing policy and management workflows | Is outside the request critical path. |
 | Site sandbox | Application processes, private filesystem view, secrets and resource budget | Exposes only declared endpoints and writable paths. |
 | Application authority | Business validation, state transitions, durable acceptance and domain event ordering | Receives authenticated context, not a guarantee that every retried request is new. |

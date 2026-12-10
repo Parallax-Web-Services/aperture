@@ -4,7 +4,7 @@ The first release targets low-cost shared hosting on one trusted Linux server. S
 
 ## First shared-hosting milestone
 
-The next proposed work package is a repeatable WordPress migration and restore. Start with a copy of an existing site, its database export and its uploads. Serve a second customer’s static site on the same host throughout the exercise.
+The next shared work package with Parallax Control Panel (PCP) is a repeatable WordPress migration and restore. PCP owns the reviewed import, database provisioning and backup. Aperture must qualify its PHP sandbox for WordPress routing, private database access and persistent uploads. Start with a copy of an existing site, its database export and its uploads. Serve a second customer’s static site on the same host throughout the exercise. [PCP requirements and current blockers](integration-contracts.md#parallax-control-panel)
 
 1. Import WordPress under its own HTTPS hostname with site-scoped MySQL credentials and persistent uploads. Check an existing permalink and image, sign in, then publish a new post with a new image.
 2. Replace the WordPress worker. Check both posts and the uploaded bytes. Back up the site files, configuration and database together, keep the backup off the serving host, and restore into a clean site directory and database. Verify the same content over HTTPS and record the restore time. The other hostname must continue serving its own files throughout.
