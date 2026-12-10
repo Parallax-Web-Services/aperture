@@ -4,16 +4,9 @@
 
 Aperture is both **Parallax's distributed web server** and **one Laravel Rust application**. It aims to replace Apache and Nginx while preserving supported configurations and application behavior.
 
-Aperture is built for applications that need to stay online and respond quickly through host failures, deployments, and traffic spikes. Its high availability design covers ingress, application instances, and the state each operation needs. Resilient in-memory storage is a goal for hot data. Orders, bids, and other authoritative writes need a durable commit and a tested recovery path. [High availability design](docs/high-availability-and-autoscaling.md) · [Database design](docs/in-memory-database.md)
+**Aperture’s first target is low-cost shared hosting.** A site owner should be able to bring a domain, move an existing WordPress, PHP or static site, and serve it over HTTPS. A hosting operator should be able to put several customers on one inexpensive server, limit what each site can consume, and restore one customer’s site from backup.
 
-## Target workloads
-
-| Workload | What Aperture is designed to support |
-| --- | --- |
-| E-commerce | Keep browsing and carts responsive during failures and recover accepted orders and inventory changes after checkout retries. |
-| Live auctions | Acknowledge bids after commit, preserve ordering per lot, and recover accepted results after reconnect. |
-| Multiplayer games and MMOs | Keep simulation latency low and recover authoritative room, zone, or shard state during failover. |
-| Live video | Provide first-party RTMP and RTMPS ingest and serve HLS playback over HTTPS. |
+The first hosting milestone is to migrate a WordPress site with its MySQL database and uploads, publish an update, then restore the site from backup while a neighboring site stays online. The current WordPress demo uses an Apache origin and disposable storage. [Shared-hosting milestone](docs/implementation-plan.md#first-shared-hosting-milestone) · [Current WordPress demo](docs/wordpress-magento.md)
 
 ## Current status
 
@@ -81,6 +74,17 @@ curl --noproxy '*' http://127.0.0.1:18081/healthz
 ```
 
 The streaming fixture echoes the payload. The health endpoint returns HTTP 200 after Laravel boots. [Enable HTTPS and HTTP/3](docs/m0-streaming.md#enable-https-and-http3) · [Run the integration tests](docs/m0-streaming.md#transport-verification)
+
+## Target workloads
+
+After the shared-hosting release, the following workloads have additional availability and latency goals. Multi-host failover and resilient in-memory storage have their own qualification plans. [High availability design](docs/high-availability-and-autoscaling.md) · [Database design](docs/in-memory-database.md)
+
+| Workload | What Aperture is designed to support |
+| --- | --- |
+| E-commerce | Keep browsing and carts responsive during failures and recover accepted orders and inventory changes after checkout retries. |
+| Live auctions | Acknowledge bids after commit, preserve ordering per lot, and recover accepted results after reconnect. |
+| Multiplayer games and MMOs | Keep simulation latency low and recover authoritative room, zone, or shard state during failover. |
+| Live video | Provide first-party RTMP and RTMPS ingest and serve HLS playback over HTTPS. |
 
 ## Platform requirements
 

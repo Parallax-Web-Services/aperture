@@ -1,6 +1,21 @@
 # Implementation plan
 
-Status: proposed initial sequence, 2026-12-03. The [M0 streaming spike](m0-streaming.md) records the first implemented work package and its evidence.
+The first release targets low-cost shared hosting on one trusted Linux server. Static sites and ordinary PHP/MySQL applications are the initial workloads. The milestone table also covers the longer-term distributed platform. [Product decision](decisions.md#accepted-direction)
+
+## First shared-hosting milestone
+
+The next proposed work package is a repeatable WordPress migration and restore. Start with a copy of an existing site, its database export and its uploads. Serve a second customer’s static site on the same host throughout the exercise.
+
+1. Import WordPress under its own HTTPS hostname with site-scoped MySQL credentials and persistent uploads. Check an existing permalink and image, sign in, then publish a new post with a new image.
+2. Replace the WordPress worker. Check both posts and the uploaded bytes. Back up the site files, configuration and database together, keep the backup off the serving host, and restore into a clean site directory and database. Verify the same content over HTTPS and record the restore time. The other hostname must continue serving its own files throughout.
+
+The existing CMS demo exercises WordPress behind Apache and removes its data volumes on teardown. The native PHP-FPM profile currently serves a Laravel front controller. Record which origin serves the migration fixture and qualify native WordPress request handling separately before claiming Apache replacement for that site. WordPress can use its own MySQL driver for this work. [CMS fixture](wordpress-magento.md) · [Native PHP profile](php-fpm.md#execution-and-limits)
+
+To qualify the shared plan, also measure what one modest host can sustain. Record its CPU, RAM, disk and cost, the number of active sites, the workload, response times and errors. Exercise one tenant’s resource limits while requesting a neighboring site. Use those measurements to estimate hosting cost per active site. The single-host recovery path is restoration from backup. Automatic failover across machines belongs to the later HA profile. [Isolation criteria](native-isolation.md) · [HA qualification](high-availability-and-autoscaling.md)
+
+## Existing demonstrations
+
+The [M0 streaming spike](m0-streaming.md) records the first implemented work package and its evidence.
 
 The [load-balancing demo](load-balancing.md) exercises single-host routing, real Nucleus membership over a Nebula relay, and revocation. The [static site worker](static-sites.md) and [Laravel PHP-FPM worker](php-fpm.md) each serve a read-only release and have differential fixtures against Ubuntu Apache 2.4.52. Stopping and replacing the PHP sandbox leaves a separately routed static site available. A [single-host rollout test](php-fpm.md#replace-one-of-two-php-workers) drains and replaces one of two same-site PHP workers under HTTPS traffic and checks application write counts. Production resource admission, configuration rollback and independent-host failover still need qualification.
 
@@ -21,7 +36,7 @@ All site workloads in every slice remain sandboxed. Isolation is not a post-MVP 
 | Milestone | Deliverable | Exit evidence |
 | --- | --- | --- |
 | M0: Foundations | Verified repository/toolchain, Laravel Rust feasibility spike, dependency decisions, identity and adapter types | Streaming request path demonstrated; proposed contracts mapped to actual integration code or explicit test doubles. |
-| M1: One host | Static and Laravel PHP fixture sites in separate native sandboxes | Supported config behavior matches reference server; cross-site access and resource interference tests pass. |
+| M1: One host | Static and Laravel PHP fixtures in separate native sandboxes, followed by the shared-hosting migration and restore | Supported behavior matches the reference server. The operator can restore one site and demonstrate resource isolation on the shared host. |
 | M2: Compatibility breadth | Apache and Nginx profiles with application fixtures | Directive/context matrix, `.htaccess` update behavior and HTTP/FastCGI differential results published. |
 | M3: Distributed routing | Two independent hosts, Nebula connectivity and Nucleus lifecycle adapter | Host/process/control-path failure scenarios demonstrate the stated availability boundary. |
 | M3: Native state | Tenant-scoped bindings on independent hosts for in-memory state and durable transactions | Cache loss stays within the declared budget. The transactional profile retains acknowledged writes, rejects stale ownership, and recovers after total memory loss. |
@@ -94,7 +109,7 @@ Demonstrate per-site resource and filesystem boundaries, secret scoping and cont
 
 ### Availability
 
-Test loss of a worker, whole host, control connectivity and data dependency separately. Publish recovery time, recovery point, and latency targets by workload. Exercise ingress, ready capacity, and the [native state binding](in-memory-database.md) together for any end-to-end availability claim.
+For the single-host release, publish the backup’s recovery point and measured restore time. For a distributed availability claim, test loss of a worker, whole host, control connectivity and data dependency separately. Exercise ingress, ready capacity, and the native state binding together and publish recovery and latency results for that workload. [Native state](in-memory-database.md)
 
 ### Realtime
 

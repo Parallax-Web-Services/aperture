@@ -24,11 +24,12 @@ Recorded: 2026-12-03.
 | D12 | Use diagrams without image generation | Keep architecture diagrams editable in Mermaid. |
 | D13 | Offer live video as a first-party Aperture service | Accept RTMP and RTMPS publishing and serve HLS playback over HTTPS. See [live video](live-video.md). |
 | D14 | Provide resilient in-memory database storage | Keep active state in memory and expose explicit replication, durability, and recovery guarantees through scoped application bindings. See [in-memory database](in-memory-database.md). |
-| D15 | Target mission-critical and latency-sensitive workloads | Use e-commerce, live auctions, multiplayer games including MMOs, and live video as availability and latency qualification profiles. |
+| D15 | Qualify mission-critical and latency-sensitive workloads after the initial shared-hosting release | Use e-commerce, live auctions, multiplayer games including MMOs, and live video as later availability and latency qualification profiles. |
 | D16 | Support Valkey, YugabyteDB, FoundationDB, and Aerospike through named Laravel Rust connections | Select caching and coordination, SQL, transactional key-value, or NoSQL record storage by workload. Qualify durability and failover per binding. |
 | D17 | Apply the Parallax software provenance policy to Aperture | Review corporate control, governance, sponsors, transitive dependencies, and release infrastructure as part of component selection. [Policy and decision record](software-provenance.md) |
 | D18 | Provide autonomous load balancing with operator-selectable modes and live server status | Round robin and least connections select backends from current readiness, capacity, and optional Nucleus membership. The administration listener shows which server actually answered each dispatch. [Demo and evidence](load-balancing.md) |
 | D19 | Use eligible phones and laptops for burst capacity | Private work on devices outside the site owner’s trust boundary requires an approved hardware-protected guest and independent authorization before key release. [Mixed-trust deployment](trusted-core-and-burst.md) |
+| D20 | Replace low-cost shared hosting first | Prioritize moving and operating everyday websites affordably. The first proposed qualification uses a WordPress site and a neighboring static site on one trusted host. [Shared-hosting milestone](implementation-plan.md#first-shared-hosting-milestone) |
 
 ## Proposed defaults
 
@@ -44,7 +45,7 @@ Recorded: 2026-12-03.
 | P08 | Durable fencing for stateful ownership | Prevent stale owners from committing bids or authoritative state. |
 | P09 | Component HMVC is opt-in | Existing applications need not be rewritten for basic hosting. |
 | P10 | Work in small conformance profiles | Establish measurable compatibility before broad claims. |
-| P11 | Three trusted voting nodes across independent failure domains | Retain a majority after one loss. Size the surviving core for essential service with all burst devices offline. [Qualification](trusted-core-and-burst.md#evidence-and-acceptance) |
+| P11 | Three trusted voting nodes across independent failure domains for the distributed HA profile | Retain a majority after one loss. Size the surviving core for essential service with all burst devices offline. [Qualification](trusted-core-and-burst.md#evidence-and-acceptance) |
 
 ## Open decisions
 
@@ -75,5 +76,6 @@ The MariaDB/MySQL analogy guides migration experience. It does not imply shared 
 | 2026-12-03 | Initial direction and proposed engineering baseline captured. |
 | 2026-12-03 | Adopted separate Laravel administration and raw streaming routers for the M0 executable. The loopback tests and dependency pins are recorded in [the spike](m0-streaming.md). |
 | 2026-12-03 | Revised D16 after the corporate backing review. Removed Tarantool and Picodata, selected YugabyteDB and FoundationDB, and retained Valkey and Aerospike. VoltDB remains an alternative outside the selected stack. [Evidence and review scope](software-provenance.md) |
+| 2026-12-10 | Recorded low-cost shared hosting as the first market in D20 and moved D15’s mission-critical workload qualification to a later release. |
 
 Add a focused decision entry when implementation evidence resolves an open choice. Record alternatives, the reason selected, affected contracts and migration consequences. Preserve user-authorized direction unless a later explicit decision changes it.
