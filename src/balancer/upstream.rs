@@ -33,10 +33,24 @@ pub(super) struct BackendTls {
 pub(super) struct Target {
     pub address: SocketAddr,
     authority: HeaderValue,
-    tls: Option<(TlsConnector, ServerName<'static>)>,
+    tls: Option<ClientTls>,
+}
+
+struct ClientTls {
+    connector: TlsConnector,
+    name: ServerName<'static>,
+    roots: Arc<rustls::RootCertStore>,
 }
 
 impl Target {
+    pub(super) fn same_endpoint(&self, other: &Self) -> bool {
+        self.address == other.address
+            && match (&self.tls, &other.tls) {
+                (None, None) => true,
+                (Some(a), Some(b)) => a.name == b.name && a.roots.roots == b.roots.roots,
+                _ => false,
+            }
+    }
     pub fn loopback_admin(port: u16, tls: Option<BackendTls>) -> Result<Self, Failure> {
         let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
         let mut target = Self::new(address, tls)?;
@@ -56,17 +70,20 @@ impl Target {
             Some(settings) => {
                 let name = ServerName::try_from(settings.server_name.clone())?;
                 let mut roots = rustls::RootCertStore::empty();
-                for cert in CertificateDer::pem_file_iter(&settings.ca_file)? {
+                let pem =
+                    super::read_settings_file(&settings.ca_file, 4 << 20, "backend TLS CA bundle")?;
+                for cert in CertificateDer::pem_slice_iter(&pem) {
                     roots.add(cert?)?;
                 }
                 if roots.is_empty() {
                     return Err("the backend TLS CA file contains no certificates".into());
                 }
+                let roots = Arc::new(roots);
                 let config = rustls::ClientConfig::builder_with_provider(Arc::new(
                     rustls::crypto::ring::default_provider(),
                 ))
                 .with_safe_default_protocol_versions()?
-                .with_root_certificates(roots)
+                .with_root_certificates(roots.clone())
                 .with_no_client_auth();
                 let host = match name {
                     ServerName::IpAddress(ip) => {
@@ -74,7 +91,14 @@ impl Target {
                     }
                     _ => format!("{}:{}", settings.server_name, address.port()),
                 };
-                (host, Some((TlsConnector::from(Arc::new(config)), name)))
+                (
+                    host,
+                    Some(ClientTls {
+                        connector: TlsConnector::from(Arc::new(config)),
+                        name,
+                        roots,
+                    }),
+                )
             }
             None => (address.to_string(), None),
         };
@@ -86,7 +110,8 @@ impl Target {
     }
 
     pub async fn send(&self, request: Request<Body>) -> Result<Response<UpstreamBody>, Failure> {
-        self.send_with_host(request, None, crate::limits::RequestTimeouts::default()).await
+        self.send_with_host(request, None, crate::limits::RequestTimeouts::default())
+            .await
     }
 
     pub(super) async fn send_with_host(
@@ -102,8 +127,12 @@ impl Target {
             let socket = timeout(timeouts.connect, TcpStream::connect(self.address)).await??;
             socket.set_nodelay(true)?;
             match &self.tls {
-                Some((tls, name)) => {
-                    let stream = timeout(timeouts.connect, tls.connect(name.clone(), socket)).await??;
+                Some(tls) => {
+                    let stream = timeout(
+                        timeouts.connect,
+                        tls.connector.connect(tls.name.clone(), socket),
+                    )
+                    .await??;
                     send(stream, request).await
                 }
                 None => send(socket, request).await,

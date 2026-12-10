@@ -55,10 +55,10 @@ pub(super) async fn count_request(
 }
 
 #[derive(Serialize)]
-struct Server<'a> {
-    name: &'a str,
+struct Server {
+    name: String,
     address: String,
-    node_id: Option<&'a str>,
+    node_id: Option<String>,
     membership: &'static str,
     health: &'static str,
     routing: &'static str,
@@ -72,39 +72,43 @@ struct Server<'a> {
     last_reply_ms_ago: Option<u64>,
 }
 #[derive(Serialize)]
-struct Report<'a> {
+struct Report {
+    routing_generation: u64,
+    previous_routing_generation: Option<u64>,
+    routing_reload_error: Option<String>,
     mode: Mode,
     uptime_seconds: u64,
-    fabric_id: Option<&'a str>,
+    fabric_id: Option<String>,
     requests: u64,
     balanced_requests: u64,
     in_flight: usize,
     body_bytes: u64,
     unavailable: u64,
     capacity_per_backend: usize,
-    backends: Vec<Server<'a>>,
+    backends: Vec<Server>,
     active: Vec<Activity>,
     recent: Vec<Activity>,
 }
 
 impl Balancer {
-    fn report(&self) -> Report<'_> {
+    fn report(&self) -> Report {
         let state = self.lock();
         let now = Instant::now();
-        let backends = self
+        let routes = &state.routes;
+        let backends = routes
             .backends
             .iter()
             .enumerate()
             .map(|(i, b)| {
-                let s = &state.servers[i];
+                let s = &state.servers[&b.name];
                 Server {
-                    name: &b.name,
-                    address: b.target.address(),
-                    node_id: b.node.as_deref(),
-                    membership: self.membership(&state, i, now),
-                    health: self.health(&state, i, now),
-                    routing: self.routing(&state, i, now),
-                    active: s.active,
+                    name: b.name.clone(),
+                    address: b.address.clone(),
+                    node_id: b.node.clone(),
+                    membership: routes.membership(&state, i, now),
+                    health: routes.health(&state, i, now),
+                    routing: routes.routing(&state, i, now),
+                    active: routes.load(&state, i),
                     answered: s.answered,
                     completed: s.completed,
                     failed: s.failed,
@@ -127,15 +131,18 @@ impl Balancer {
             })
             .collect();
         Report {
-            mode: self.mode,
+            routing_generation: state.generation,
+            previous_routing_generation: state.previous.as_ref().map(|(generation, _)| *generation),
+            routing_reload_error: state.reload_error.clone(),
+            mode: routes.mode,
             uptime_seconds: self.started.elapsed().as_secs(),
-            fabric_id: self.source.as_ref().map(|s| s.fabric_id.as_str()),
+            fabric_id: routes.source.as_ref().map(|s| s.fabric_id.clone()),
             requests: state.received,
             balanced_requests: state.requests,
             in_flight: state.in_flight,
             body_bytes: state.body_bytes,
             unavailable: state.rejected,
-            capacity_per_backend: self.limit,
+            capacity_per_backend: routes.limit,
             backends,
             active,
             recent: state.recent.iter().cloned().collect(),
@@ -173,7 +180,7 @@ pub(super) async fn page(State(pool): State<Arc<Balancer>>, request: Request) ->
         .body(Body::from(content)).unwrap()
 }
 
-impl Report<'_> {
+impl Report {
     fn mode_name(&self) -> &'static str {
         match self.mode {
             Mode::RoundRobin => "round_robin",
@@ -191,6 +198,10 @@ impl Report<'_> {
             self.mode_name(),
             self.unavailable
         );
+        writeln!(text, "RoutingGeneration: {}", self.routing_generation).unwrap();
+        if let Some(error) = &self.routing_reload_error {
+            writeln!(text, "RoutingReloadError: {error}").unwrap();
+        }
         for s in &self.backends {
             writeln!(text, "Backend: {} {} membership={} health={} routing={} active={} answered={} completed={} failed={} interrupted={} bytes={} last_status={}",
                 s.name, s.address, s.membership, s.health, s.routing, s.active, s.answered, s.completed, s.failed, s.interrupted, s.bytes, s.last_status.unwrap_or(0)).unwrap();
@@ -216,6 +227,10 @@ impl Report<'_> {
             self.uptime_seconds
         )
         .unwrap();
+        write!(out, "<p class=meta>Routing generation {}</p>", self.routing_generation).unwrap();
+        if let Some(error) = &self.routing_reload_error {
+            write!(out, "<p>Routing reload rejected. {}</p>", escape(error)).unwrap();
+        }
         let answered: u64 = self.backends.iter().map(|s| s.answered).sum();
         out.push_str("<dl class=metrics>");
         for (label, value) in [
@@ -228,7 +243,7 @@ impl Report<'_> {
             write!(out, "<div><dt>{label}</dt><dd>{value}</dd></div>").unwrap();
         }
         out.push_str("</dl><section><h2>Backend servers</h2>");
-        if let Some(id) = self.fabric_id {
+        if let Some(id) = &self.fabric_id {
             write!(out, "<p class=meta>Nucleus fabric <code>{id}</code></p>").unwrap();
         }
         out.push_str("<div class=scroll role=region aria-label='Backend servers' tabindex=0><table><thead><tr><th>Server / node</th><th>Routing</th><th>Membership</th><th>HTTP probe</th><th>Active / limit</th><th>Answered</th><th>Completed</th><th>Failed</th><th>Interrupted</th><th>Last reply</th></tr></thead><tbody>");
@@ -249,7 +264,7 @@ impl Report<'_> {
                 escape(&s.address)
             )
             .unwrap();
-            if let Some(node) = s.node_id {
+            if let Some(node) = &s.node_id {
                 write!(out, "<small title='{node}'>node {}</small>", &node[..12]).unwrap();
             }
             write!(out, "</th><td class='{class}'>{}</td><td>{}</td><td>{}</td><td>{} / {}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{last}</td></tr>",

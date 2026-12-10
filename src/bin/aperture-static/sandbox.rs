@@ -14,7 +14,7 @@ use rustix::process::{Resource, getegid, geteuid};
 
 pub const WORKER_ARG: &str = "--serve-in-sandbox";
 
-pub fn launch(public: &Path, port: u16) -> io::Result<()> {
+pub fn launch(public: &Path, port: u16, bwrap: &Path) -> io::Result<()> {
     let executable = env::current_exe()?;
     let libraries = runtime_libraries(&executable)?;
     let binary_fd = open(&executable, OFlags::PATH | OFlags::CLOEXEC, Mode::empty())?;
@@ -24,7 +24,7 @@ pub fn launch(public: &Path, port: u16) -> io::Result<()> {
         Mode::empty(),
     )?;
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
-    let mut sandbox = bubblewrap(Path::new("bwrap"));
+    let mut sandbox = bubblewrap(bwrap);
     for library in libraries {
         sandbox.arg("--ro-bind").arg(&library).arg(&library);
     }

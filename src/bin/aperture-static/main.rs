@@ -27,6 +27,9 @@ struct Options {
     /// Loopback port for Aperture's upstream connection. Zero selects a free port.
     #[arg(long, default_value_t = 0)]
     port: u16,
+    /// Trusted Bubblewrap executable.
+    #[arg(long, default_value = "bwrap")]
+    bwrap: PathBuf,
 }
 
 fn main() -> io::Result<()> {
@@ -39,7 +42,7 @@ fn main() -> io::Result<()> {
             .block_on(serve(root, listener))
     } else {
         let options = Options::parse();
-        sandbox::launch(&options.public_directory, options.port)
+        sandbox::launch(&options.public_directory, options.port, &options.bwrap)
     }
 }
 

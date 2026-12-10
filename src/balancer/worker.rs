@@ -30,6 +30,7 @@ const IO_TIMEOUT: Duration = Duration::from_secs(2);
 enum Operation {
     Status,
     Drain { revision: u64 },
+    Prepare { revision: u64 },
     Resume { revision: u64 },
 }
 
@@ -38,12 +39,18 @@ enum Operation {
 struct Request {
     worker: String,
     operation: Operation,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    expected_site: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    expected_address: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
 struct Status {
     worker: String,
     site: Option<String>,
+    #[serde(default)]
+    address: String,
     revision: u64,
     routing: String,
     active: usize,
@@ -76,13 +83,35 @@ fn pinned_path(directory: &File) -> PathBuf {
     PathBuf::from(format!("/proc/self/fd/{}", directory.as_raw_fd()))
 }
 
-struct Store {
+pub(super) struct Store {
     path: PathBuf,
     directory: File,
 }
 
 impl Store {
-    fn revision(&self, name: &str) -> io::Result<u64> {
+    pub(super) fn check_site_watcher(&self, name: &str) -> io::Result<()> {
+        let flags = OFlags::RDWR | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+        let file = match openat(
+            &self.directory,
+            format!(".watch-{name}.lock"),
+            flags,
+            Mode::empty(),
+        ) {
+            Ok(fd) => File::from(fd),
+            Err(rustix::io::Errno::NOENT) => return Ok(()),
+            Err(error) => return Err(error.into()),
+        };
+        if !file.metadata()?.is_file() {
+            return Err(io::Error::other("expected a regular watcher lock file"));
+        }
+        file.try_lock().map_err(|e| {
+            io::Error::other(format!(
+                "cannot reassign worker {name} while its site watcher owns the slot: {e}"
+            ))
+        })
+    }
+
+    pub(super) fn revision(&self, name: &str) -> io::Result<u64> {
         let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
         let file = match openat(
             &self.directory,
@@ -105,11 +134,23 @@ impl Store {
         serde_json::from_slice(&bytes).map_err(io::Error::from)
     }
 
-    fn change(&self, pool: &Balancer, index: usize, expected: u64, drain: bool) -> io::Result<()> {
-        let backend = &pool.backends[index];
+    fn change(&self, pool: &Balancer, index: usize, operation: Operation) -> io::Result<()> {
+        let (expected, drain, allow_excluded) = match operation {
+            Operation::Drain { revision } => (revision, true, false),
+            Operation::Prepare { revision } => (revision, true, true),
+            Operation::Resume { revision } if revision % 2 == 1 => (revision, false, false),
+            Operation::Resume { .. } => {
+                return Err(io::Error::other(
+                    "resume requires the revision returned by drain",
+                ));
+            }
+            Operation::Status => return Ok(()),
+        };
+        let routes = pool.lock().routes.clone();
+        let backend = &routes.backends[index];
         let next = {
             let state = pool.lock();
-            let server = &state.servers[index];
+            let server = &state.servers[&backend.name];
             let current = server.admission_revision;
             let held = current % 2 == 1;
             if current != expected && !(held == drain && expected.checked_add(1) == Some(current)) {
@@ -122,15 +163,18 @@ impl Store {
             } else {
                 if drain {
                     let now = Instant::now();
-                    let peer = pool.backends.iter().enumerate().any(|(i, b)| {
+                    let peer = routes.backends.iter().enumerate().any(|(i, b)| {
                         i != index
                             && b.site == backend.site
-                            && pool.routing(&state, i, now) == "available"
+                            && routes.routing(&state, i, now) == "available"
                     });
-                    if !peer {
+                    let idle_slot = allow_excluded
+                        && routes.load(&state, index) == 0
+                        && routes.routing(&state, index, now) == "excluded";
+                    if !peer && !idle_slot {
                         return Err(io::Error::other("no other eligible backend for this site"));
                     }
-                } else if server.active != 0 {
+                } else if routes.load(&state, index) != 0 {
                     return Err(io::Error::other("worker still has active requests"));
                 }
                 Some(
@@ -148,7 +192,10 @@ impl Store {
             // Disk I/O stays outside the request lock. Requests admitted before this
             // point are included in active, even if publication took time.
             let mut state = pool.lock();
-            let server = &mut state.servers[index];
+            let server = state
+                .servers
+                .get_mut(&backend.name)
+                .expect("configured worker");
             server.admission_revision = next;
             if !drain {
                 server.checked = None;
@@ -160,7 +207,7 @@ impl Store {
 }
 
 pub struct Control {
-    store: Arc<Store>,
+    pub(super) store: Arc<Store>,
     listener: UnixListener,
 }
 
@@ -177,11 +224,16 @@ impl Control {
             path: pinned_path(&directory),
             directory,
         });
-        for (index, backend) in pool.backends.iter().enumerate() {
+        let routes = pool.lock().routes.clone();
+        for backend in &routes.backends {
             let rev = store
                 .revision(&backend.name)
                 .map_err(|e| io::Error::other(format!("worker {}: {e}", backend.name)))?;
-            pool.lock().servers[index].admission_revision = rev;
+            pool.lock()
+                .servers
+                .get_mut(&backend.name)
+                .expect("configured worker")
+                .admission_revision = rev;
         }
         let path = store.path.join(SOCKET);
         match fs::symlink_metadata(&path) {
@@ -199,27 +251,33 @@ impl Control {
     }
 
     async fn execute(&self, pool: &Arc<Balancer>, request: Request) -> Reply {
-        let index = pool
+        let _edit = pool.management.lock().await;
+        let routes = pool.lock().routes.clone();
+        let index = routes
             .backends
             .iter()
             .position(|b| b.name == request.worker)
             .ok_or("unknown worker")?;
-        let change = match request.operation {
-            Operation::Status => None,
-            Operation::Drain { revision } => Some((revision, true)),
-            Operation::Resume { revision } if revision % 2 == 1 => Some((revision, false)),
-            Operation::Resume { .. } => {
-                return Err("resume requires the revision returned by drain".into());
-            }
-        };
-        if let Some((revision, drain)) = change {
+        let backend = &routes.backends[index];
+        if request
+            .expected_site
+            .as_ref()
+            .is_some_and(|site| backend.site.as_ref() != Some(site))
+            || request
+                .expected_address
+                .as_ref()
+                .is_some_and(|address| &backend.address != address)
+        {
+            return Err("worker assignment changed".into());
+        }
+        if !matches!(request.operation, Operation::Status) {
             let (store, pool) = (self.store.clone(), pool.clone());
-            tokio::task::spawn_blocking(move || store.change(&pool, index, revision, drain))
+            tokio::task::spawn_blocking(move || store.change(&pool, index, request.operation))
                 .await
                 .map_err(|e| e.to_string())?
                 .map_err(|e| e.to_string())?;
         }
-        Ok(snapshot(pool, &pool.lock(), index))
+        Ok(snapshot(&pool.lock(), index))
     }
 }
 
@@ -230,14 +288,16 @@ impl Drop for Control {
     }
 }
 
-fn snapshot(pool: &Balancer, state: &Traffic, i: usize) -> Status {
-    let server = &state.servers[i];
+fn snapshot(state: &Traffic, i: usize) -> Status {
+    let backend = &state.routes.backends[i];
+    let server = &state.servers[&backend.name];
     Status {
-        worker: pool.backends[i].name.clone(),
-        site: pool.backends[i].site.clone(),
+        worker: backend.name.clone(),
+        site: backend.site.clone(),
+        address: backend.address.clone(),
         revision: server.admission_revision,
-        routing: pool.routing(state, i, Instant::now()).to_owned(),
-        active: server.active,
+        routing: state.routes.routing(state, i, Instant::now()).to_owned(),
+        active: state.routes.load(state, i),
     }
 }
 

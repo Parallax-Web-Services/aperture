@@ -35,11 +35,11 @@ async fn ready(
     let state = pool.lock();
     let now = Instant::now();
     let mut status = StatusCode::NOT_FOUND;
-    for (i, backend) in pool.backends.iter().enumerate() {
+    for (i, backend) in state.routes.backends.iter().enumerate() {
         if backend.site.as_ref() != Some(&site) {
             continue;
         }
-        if pool.routing(&state, i, now) == "available" {
+        if state.routes.routing(&state, i, now) == "available" {
             status = StatusCode::NO_CONTENT;
             break;
         }

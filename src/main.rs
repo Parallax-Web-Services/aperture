@@ -148,6 +148,7 @@ async fn serve(app: Application) -> Result<(), Box<dyn Error>> {
     let admin_port = port("APERTURE_ADMIN_PORT")?;
     let balancer = balancer::Balancer::from_env().map_err(|error| error.to_string())?;
     let worker_control = balancer::worker::Control::open(&balancer)?;
+    let routing_watch = balancer::reload::Watch::open(&balancer, worker_control.as_ref())?;
     let loopback = IpAddr::V4(Ipv4Addr::LOCALHOST);
     let stream_ip = match env::var("APERTURE_STREAM_BIND") {
         Ok(value) => value
@@ -235,6 +236,7 @@ async fn serve(app: Application) -> Result<(), Box<dyn Error>> {
     }
 
     tokio::try_join!(
+        balancer::reload::serve(routing_watch, balancer.clone(), shutdown.clone()),
         balancer::worker::serve(worker_control, balancer.clone(), shutdown.clone()),
         stream_listener.serve(stream, shutdown.clone()),
         admin_listener.serve(admin, shutdown.clone()),

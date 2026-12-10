@@ -1,25 +1,24 @@
 mod compression;
 mod fabric;
 mod fastcgi;
+mod idle;
 pub(super) mod readiness;
+pub(super) mod reload;
 mod status;
 mod upstream;
 mod websocket;
 pub(super) mod worker;
 
-use std::collections::{BTreeMap, HashSet, VecDeque};
-use std::fs::File;
-use std::future::Future;
-use std::io::Read;
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::fs::OpenOptions;
+use std::io::{self, Read};
 use std::net::SocketAddr;
-use std::path::PathBuf;
-use std::pin::Pin;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
-use bytes::Bytes;
-use http_body::{Body as HttpBody, Frame, SizeHint};
+use http_body::Body as HttpBody;
 use http_body_util::{BodyExt, Limited};
 use laravel::axum::{
     Router,
@@ -33,13 +32,33 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 use tokio::task::JoinSet;
 
-use upstream::{Failure, Target};
 use crate::limits::{RequestTimeouts, SiteTimeouts};
+use upstream::{Failure, Target};
 
 const MAX_SERVERS: usize = 32;
 const PROBE_INTERVAL: Duration = Duration::from_secs(1);
 const READY_TTL: Duration = Duration::from_secs(6);
 const RECENT: usize = 32;
+
+fn read_settings_file(path: &Path, limit: u64, description: &str) -> io::Result<Vec<u8>> {
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32)
+        .open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other(format!(
+            "{description} must be a regular file"
+        )));
+    }
+    let mut bytes = Vec::new();
+    file.take(limit + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err(io::Error::other(format!(
+            "{description} exceeds {limit} bytes"
+        )));
+    }
+    Ok(bytes)
+}
 
 #[derive(Clone, Copy, Default, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -91,6 +110,7 @@ struct Backend {
     name: String,
     site: Option<String>,
     target: BackendTarget,
+    address: String,
     probe: Uri,
     application_host: Option<HeaderValue>,
     websocket: bool,
@@ -103,6 +123,20 @@ enum BackendTarget {
     Php(fastcgi::Endpoint),
 }
 
+impl Backend {
+    fn same_assignment(&self, other: &Self) -> bool {
+        self.name == other.name
+            && self.site == other.site
+            && self.node == other.node
+            && self.application_host == other.application_host
+            && match (&self.target, &other.target) {
+                (BackendTarget::Http(a), BackendTarget::Http(b)) => a.same_endpoint(b),
+                (BackendTarget::Php(a), BackendTarget::Php(b)) => a.path() == b.path(),
+                _ => false,
+            }
+    }
+}
+
 impl BackendTarget {
     fn address(&self) -> String {
         match self {
@@ -111,7 +145,12 @@ impl BackendTarget {
         }
     }
 
-    async fn send(&self, mut req: Request, host: Option<HeaderValue>, timeouts: RequestTimeouts) -> Result<Response, Failure> {
+    async fn send(
+        &self,
+        mut req: Request,
+        host: Option<HeaderValue>,
+        timeouts: RequestTimeouts,
+    ) -> Result<Response, Failure> {
         match self {
             Self::Http(target) => {
                 *req.uri_mut() = Uri::from(
@@ -122,7 +161,10 @@ impl BackendTarget {
                 );
                 *req.version_mut() = Version::HTTP_11;
                 req.extensions_mut().clear();
-                Ok(target.send_with_host(req, host, timeouts).await?.map(Body::new))
+                Ok(target
+                    .send_with_host(req, host, timeouts)
+                    .await?
+                    .map(Body::new))
             }
             Self::Php(endpoint) => endpoint.send(req, timeouts).await,
         }
@@ -130,7 +172,12 @@ impl BackendTarget {
 
     async fn ready(&self, path: &Uri, host: Option<HeaderValue>) -> bool {
         let probe = Request::get(path.clone()).body(Body::empty()).unwrap();
-        let Ok(Ok(reply)) = tokio::time::timeout(upstream::IO_TIMEOUT, self.send(probe, host, RequestTimeouts::default())).await else {
+        let Ok(Ok(reply)) = tokio::time::timeout(
+            upstream::IO_TIMEOUT,
+            self.send(probe, host, RequestTimeouts::default()),
+        )
+        .await
+        else {
             return false;
         };
         if !reply.status().is_success() {
@@ -175,7 +222,12 @@ struct Activity {
     outcome: &'static str,
 }
 struct Traffic {
-    servers: Vec<Counters>,
+    routes: Arc<Routing>,
+    generation: u64,
+    previous: Option<(u64, Arc<[u8]>)>,
+    reload_error: Option<String>,
+    servers: HashMap<String, Counters>,
+    endpoint_active: HashMap<String, EndpointUse>,
     next: usize,
     received: u64,
     in_flight: usize,
@@ -185,39 +237,83 @@ struct Traffic {
     active: BTreeMap<u64, Activity>,
     recent: VecDeque<Activity>,
     fabric: Option<fabric::Snapshot>,
+    leases: HashMap<String, watch::Sender<Option<Instant>>>,
+    authority_epoch: u64,
     fabric_high_water: u64,
+}
+
+impl Traffic {
+    fn lease(&mut self, node: &str) -> Arc<Membership> {
+        let until = self
+            .fabric
+            .as_ref()
+            .and_then(|view| view.valid_until(node))
+            .expect("only online members are admitted");
+        let sender = self
+            .leases
+            .entry(node.to_owned())
+            .or_insert_with(|| watch::channel(Some(until)).0);
+        Arc::new(Membership(sender.subscribe()))
+    }
+
+    fn update_fabric(&mut self, view: Option<fabric::Snapshot>, new_authority: bool) {
+        let now = Instant::now();
+        self.leases.retain(|node, sender| {
+            if sender.receiver_count() == 0 {
+                return false;
+            }
+            // An expired or revoked lease stays closed even if this node is readmitted
+            // before the task serving an old request gets another turn on the executor.
+            let until = if !new_authority && sender.borrow().is_some_and(|old| old > now) {
+                view.as_ref()
+                    .and_then(|v| v.valid_until(node))
+                    .filter(|t| *t > now)
+            } else {
+                None
+            };
+            sender.send_replace(until);
+            until.is_some()
+        });
+        self.fabric = view;
+    }
+}
+
+struct EndpointUse {
+    site: Option<String>,
+    active: usize,
 }
 
 pub struct Balancer {
     started: Instant,
+    config_path: Option<PathBuf>,
+    management: tokio::sync::Mutex<()>,
+    traffic: Mutex<Traffic>,
+}
+
+struct Routing {
+    bytes: Arc<[u8]>,
     mode: Mode,
     limit: usize,
     backends: Vec<Backend>,
     site_body_limits: BTreeMap<String, usize>,
     site_timeouts: BTreeMap<String, RequestTimeouts>,
     source: Option<fabric::Source>,
-    traffic: Mutex<Traffic>,
 }
 
-impl Balancer {
-    pub fn from_env() -> Result<Arc<Self>, Failure> {
-        let config = match std::env::var_os("APERTURE_BALANCER_CONFIG") {
-            None => None,
-            Some(path) => {
-                let mut bytes = Vec::new();
-                File::open(path)?.take(65537).read_to_end(&mut bytes)?;
-                if bytes.len() > 65536 {
-                    return Err("balancer config exceeds 64 KiB".into());
-                }
-                Some(serde_json::from_slice::<Config>(&bytes).map_err(|e| {
-                    format!(
-                        "invalid balancer configuration at line {}, column {}",
-                        e.line(),
-                        e.column()
-                    )
-                })?)
-            }
-        };
+impl Routing {
+    fn same_authority(&self, other: &Self) -> bool {
+        match (&self.source, &other.source) {
+            (Some(a), Some(b)) => a.same_authority(b),
+            (None, None) => true,
+            _ => false,
+        }
+    }
+
+    fn parse(bytes: Option<Arc<[u8]>>) -> Result<Self, Failure> {
+        let config = bytes
+            .as_deref()
+            .map(serde_json::from_slice::<Config>)
+            .transpose()?;
         let enabled = config.is_some();
         let config = config.unwrap_or(Config {
             mode: Mode::default(),
@@ -264,6 +360,7 @@ impl Balancer {
             {
                 return Err("a site backend needs a valid site ID and APERTURE_VHOST_DIR".into());
             }
+            let address = target.address();
             if entry.name.is_empty()
                 || entry.name.len() > 64
                 || !entry
@@ -271,7 +368,7 @@ impl Balancer {
                     .bytes()
                     .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
                 || !names.insert(entry.name.clone())
-                || !addresses.insert(target.address())
+                || !addresses.insert(address.clone())
             {
                 return Err("invalid or duplicate backend name or address".into());
             }
@@ -294,6 +391,7 @@ impl Balancer {
             backends.push(Backend {
                 name: entry.name,
                 site: entry.site,
+                address,
                 target,
                 probe,
                 application_host,
@@ -303,29 +401,82 @@ impl Balancer {
             });
         }
         for (site, &limit) in &config.site_body_limits {
-            let mut matching = backends.iter().filter(|b| b.site.as_deref() == Some(site.as_str())).peekable();
+            let mut matching = backends
+                .iter()
+                .filter(|b| b.site.as_deref() == Some(site.as_str()))
+                .peekable();
             if matching.peek().is_none() || limit == 0 || limit > crate::limits::get().body_bytes {
                 return Err(format!("invalid body limit for site {site}: declare an existing site and a positive limit within APERTURE_MAX_BODY_BYTES").into());
             }
-            if limit > crate::limits::PHP_BODY_BYTES && matching.any(|b| matches!(&b.target, BackendTarget::Php(_))) {
+            if limit > crate::limits::PHP_BODY_BYTES
+                && matching.any(|b| matches!(&b.target, BackendTarget::Php(_)))
+            {
                 return Err(format!("site {site} uses the bounded PHP-FPM profile; its body limit cannot exceed 1 MiB").into());
             }
         }
         let mut site_timeouts = BTreeMap::new();
         for (site, limits) in config.site_timeouts {
-            if !backends.iter().any(|b| b.site.as_deref() == Some(site.as_str())) {
+            if !backends
+                .iter()
+                .any(|b| b.site.as_deref() == Some(site.as_str()))
+            {
                 return Err(format!("site_timeouts references unknown site {site}").into());
             }
             site_timeouts.insert(site, limits.resolve()?);
         }
-        Ok(Arc::new(Self {
-            started: Instant::now(),
+        Ok(Self {
+            bytes: bytes.unwrap_or_default(),
             mode: config.mode,
             limit: config.max_in_flight_per_backend,
             site_body_limits: config.site_body_limits,
             site_timeouts,
+            backends,
+            source,
+        })
+    }
+
+    fn body_limit(&self, site: Option<&str>) -> usize {
+        let limit = site
+            .and_then(|s| self.site_body_limits.get(s).copied())
+            .unwrap_or(crate::limits::get().body_bytes);
+        if self
+            .backends
+            .iter()
+            .any(|b| b.site.as_deref() == site && matches!(&b.target, BackendTarget::Php(_)))
+        {
+            limit.min(crate::limits::PHP_BODY_BYTES)
+        } else {
+            limit
+        }
+    }
+
+    fn timeouts(&self, site: Option<&str>) -> RequestTimeouts {
+        site.and_then(|name| self.site_timeouts.get(name).copied())
+            .unwrap_or_default()
+    }
+}
+
+impl Balancer {
+    pub fn from_env() -> Result<Arc<Self>, Failure> {
+        let path = std::env::var_os("APERTURE_BALANCER_CONFIG").map(PathBuf::from);
+        let bytes = path.as_deref().map(reload::read_file).transpose()?;
+        let routes = Arc::new(Routing::parse(bytes)?);
+        let servers = routes
+            .backends
+            .iter()
+            .map(|b| (b.name.clone(), Counters::default()))
+            .collect();
+        Ok(Arc::new(Self {
+            started: Instant::now(),
+            config_path: path,
+            management: tokio::sync::Mutex::new(()),
             traffic: Mutex::new(Traffic {
-                servers: (0..backends.len()).map(|_| Counters::default()).collect(),
+                routes,
+                generation: 1,
+                previous: None,
+                reload_error: None,
+                servers,
+                endpoint_active: HashMap::new(),
                 next: 0,
                 received: 0,
                 in_flight: 0,
@@ -335,10 +486,10 @@ impl Balancer {
                 active: BTreeMap::new(),
                 recent: VecDeque::new(),
                 fabric: None,
+                leases: HashMap::new(),
                 fabric_high_water: 0,
+                authority_epoch: 1,
             }),
-            backends,
-            source,
         }))
     }
 
@@ -346,24 +497,12 @@ impl Balancer {
         self.traffic.lock().expect("balancer state")
     }
 
-    fn body_limit(&self, site: Option<&str>) -> usize {
-        let limit = site.and_then(|s| self.site_body_limits.get(s).copied())
-            .unwrap_or(crate::limits::get().body_bytes);
-        if self.backends.iter().any(|b| b.site.as_deref() == site && matches!(&b.target, BackendTarget::Php(_))) {
-            limit.min(crate::limits::PHP_BODY_BYTES)
-        } else {
-            limit
-        }
-    }
-
-    fn timeouts(&self, site: Option<&str>) -> RequestTimeouts {
-        site.and_then(|name| self.site_timeouts.get(name).copied()).unwrap_or_default()
-    }
-
     pub fn has_site(&self, site: &str) -> bool {
-        self.backends
+        self.lock()
+            .routes
+            .backends
             .iter()
-            .any(|backend| backend.site.as_deref() == Some(site))
+            .any(|b| b.site.as_deref() == Some(site))
     }
 
     pub fn routes(
@@ -372,7 +511,7 @@ impl Balancer {
         admin: Router,
         registry: Option<&crate::vhost::Vhosts>,
     ) -> (Router, Router) {
-        let stream = if self.backends.is_empty() {
+        let stream = if self.config_path.is_none() {
             stream
         } else {
             stream.merge(
@@ -401,50 +540,67 @@ impl Balancer {
     }
 
     pub fn monitor(self: &Arc<Self>, mut shutdown: watch::Receiver<()>) {
-        if self.backends.is_empty() {
+        if self.config_path.is_none() {
             return;
         }
         let pool = self.clone();
         let mut fabric_stop = shutdown.clone();
-        if self.source.is_some() {
-            let pool = self.clone();
-            tokio::spawn(async move {
-                let source = pool.source.as_ref().unwrap();
-                loop {
+        tokio::spawn(async move {
+            loop {
+                let (routes, epoch) = {
+                    let state = pool.lock();
+                    (state.routes.clone(), state.authority_epoch)
+                };
+                if let Some(source) = &routes.source {
                     let observed = tokio::select! { _ = fabric_stop.changed() => break, r = source.observe() => r };
-                    {
-                        let mut state = pool.lock();
+                    let mut state = pool.lock();
+                    if epoch == state.authority_epoch {
                         match observed {
                             fabric::Observation::Valid(snapshot)
                                 if snapshot.collected > state.fabric_high_water =>
                             {
                                 state.fabric_high_water = snapshot.collected;
-                                state.fabric = Some(snapshot);
+                                state.update_fabric(Some(snapshot), false);
                             }
                             fabric::Observation::Valid(snapshot)
                                 if snapshot.collected == state.fabric_high_water => {}
                             fabric::Observation::Unavailable => {}
-                            _ => state.fabric = None,
+                            _ => state.update_fabric(None, false),
                         }
                     }
-                    tokio::select! { _ = fabric_stop.changed() => break, _ = tokio::time::sleep(PROBE_INTERVAL) => {} }
                 }
-            });
-        }
+                tokio::select! { _ = fabric_stop.changed() => break, _ = tokio::time::sleep(PROBE_INTERVAL) => {} }
+            }
+        });
+        let pool = self.clone();
         tokio::spawn(async move {
             loop {
                 let mut probes = JoinSet::new();
-                for index in 0..pool.backends.len() {
+                let routes = pool.lock().routes.clone();
+                for index in 0..routes.backends.len() {
+                    let routes = routes.clone();
                     let pool = pool.clone();
                     probes.spawn(async move {
-                        let backend = &pool.backends[index];
-                        let revision = pool.lock().servers[index].admission_revision;
+                        let backend = &routes.backends[index];
+                        let revision = {
+                            let state = pool.lock();
+                            if !Arc::ptr_eq(&routes, &state.routes) {
+                                return;
+                            }
+                            state.servers[&backend.name].admission_revision
+                        };
                         let healthy = backend
                             .target
                             .ready(&backend.probe, backend.application_host.clone())
                             .await;
                         let mut state = pool.lock();
-                        let server = &mut state.servers[index];
+                        if !Arc::ptr_eq(&routes, &state.routes) {
+                            return;
+                        }
+                        let server = state
+                            .servers
+                            .get_mut(&backend.name)
+                            .expect("configured worker");
                         if server.admission_revision == revision {
                             server.checked = Some((Instant::now(), healthy));
                         }
@@ -457,7 +613,9 @@ impl Balancer {
             }
         });
     }
+}
 
+impl Routing {
     fn membership(&self, state: &Traffic, i: usize, now: Instant) -> &'static str {
         match self.backends[i].node.as_deref() {
             None => "configured",
@@ -469,7 +627,7 @@ impl Balancer {
     }
 
     fn health(&self, state: &Traffic, i: usize, now: Instant) -> &'static str {
-        match state.servers[i].checked {
+        match state.servers[&self.backends[i].name].checked {
             None => "checking",
             Some((time, _)) if now.duration_since(time) >= READY_TTL => "stale",
             Some((_, false)) => "down",
@@ -478,50 +636,84 @@ impl Balancer {
     }
 
     fn routing(&self, state: &Traffic, i: usize, now: Instant) -> &'static str {
-        let server = &state.servers[i];
+        let server = &state.servers[&self.backends[i].name];
+        let active = self.load(state, i);
         if server.admission_revision % 2 == 1 {
-            if server.active == 0 {
-                "drained"
-            } else {
-                "draining"
-            }
+            if active == 0 { "drained" } else { "draining" }
         } else if self.health(state, i, now) != "ready"
             || !matches!(self.membership(state, i, now), "online" | "configured")
         {
             "excluded"
-        } else if state.servers[i].active >= self.limit {
+        } else if active >= self.limit {
             "saturated"
         } else {
             "available"
         }
     }
 
-    fn reserve(self: &Arc<Self>, request: &Request, site: Option<&str>, websocket: bool) -> Option<Dispatch> {
+    fn load(&self, state: &Traffic, i: usize) -> usize {
+        let backend = &self.backends[i];
+        let endpoint = state
+            .endpoint_active
+            .get(&backend.address)
+            .map_or(0, |usage| usage.active);
+        state.servers[&backend.name].active.max(endpoint)
+    }
+}
+
+impl Balancer {
+    fn reserve(
+        self: &Arc<Self>,
+        request: &Request,
+        site: Option<&str>,
+        websocket: bool,
+    ) -> Result<Dispatch, StatusCode> {
         let mut state = self.lock();
+        let routes = state.routes.clone();
+        if request
+            .body()
+            .size_hint()
+            .upper()
+            .is_some_and(|n| n > routes.body_limit(site) as u64)
+        {
+            return Err(StatusCode::PAYLOAD_TOO_LARGE);
+        }
         state.requests += 1;
         let now = Instant::now();
-        let len = self.backends.len();
+        let len = routes.backends.len();
         let mut eligible = (0..len)
             .map(|o| (state.next + o) % len)
-            .filter(|&i| self.backends[i].site.as_deref() == site)
-            .filter(|&i| !websocket || self.backends[i].websocket)
-            .filter(|&i| self.routing(&state, i, now) == "available");
-        let selected = match self.mode {
+            .filter(|&i| routes.backends[i].site.as_deref() == site)
+            .filter(|&i| !websocket || routes.backends[i].websocket)
+            .filter(|&i| routes.routing(&state, i, now) == "available");
+        let selected = match routes.mode {
             Mode::RoundRobin => eligible.next(),
-            Mode::LeastConnections => eligible.min_by_key(|&i| state.servers[i].active),
+            Mode::LeastConnections => eligible.min_by_key(|&i| routes.load(&state, i)),
         };
         let Some(i) = selected else {
             state.rejected += 1;
-            return None;
+            return Err(StatusCode::SERVICE_UNAVAILABLE);
         };
         state.next = (i + 1) % len;
-        state.servers[i].active += 1;
+        state
+            .servers
+            .get_mut(&routes.backends[i].name)
+            .expect("configured worker")
+            .active += 1;
+        state
+            .endpoint_active
+            .entry(routes.backends[i].address.clone())
+            .or_insert_with(|| EndpointUse {
+                site: routes.backends[i].site.clone(),
+                active: 0,
+            })
+            .active += 1;
         let id = state.requests;
         state.active.insert(
             id,
             Activity {
                 id,
-                backend: self.backends[i].name.clone(),
+                backend: routes.backends[i].name.clone(),
                 method: request.method().to_string(),
                 path: request.uri().path().chars().take(120).collect(),
                 protocol: format!("{:?}", request.version()),
@@ -531,7 +723,12 @@ impl Balancer {
                 outcome: "waiting",
             },
         );
-        Some(Dispatch {
+        Ok(Dispatch {
+            membership: routes.backends[i]
+                .node
+                .as_ref()
+                .map(|node| state.lease(node)),
+            routes,
             pool: self.clone(),
             index: i,
             id,
@@ -542,22 +739,55 @@ impl Balancer {
 }
 
 struct Dispatch {
+    membership: Option<Arc<Membership>>,
+    routes: Arc<Routing>,
     pool: Arc<Balancer>,
     index: usize,
     id: u64,
     bytes: u64,
     outcome: &'static str,
 }
+
+struct Membership(watch::Receiver<Option<Instant>>);
+
+impl Membership {
+    fn until(&self) -> Option<Instant> {
+        *self.0.borrow()
+    }
+
+    async fn revoked(&self) {
+        let mut updates = self.0.clone();
+        while let Some(until) = self.until().filter(|until| *until > Instant::now()) {
+            tokio::select! {
+                result = updates.changed() => if result.is_err() { return },
+                _ = tokio::time::sleep_until(until.into()) => {}
+            }
+        }
+    }
+}
+
 impl Drop for Dispatch {
     fn drop(&mut self) {
         let mut state = self.pool.lock();
-        let server = &mut state.servers[self.index];
+        let backend = &self.routes.backends[self.index];
+        let count = state
+            .endpoint_active
+            .get_mut(&backend.address)
+            .expect("active endpoint");
+        count.active -= 1;
+        if count.active == 0 {
+            state.endpoint_active.remove(&backend.address);
+        }
+        let server = state.servers.get_mut(&backend.name).expect("active worker");
         server.active -= 1;
         server.bytes += self.bytes;
         match self.outcome {
             "complete" => server.completed += 1,
             "failed" => server.failed += 1,
             _ => server.interrupted += 1,
+        }
+        if server.active == 0 && !state.routes.backends.iter().any(|b| b.name == backend.name) {
+            state.servers.remove(&backend.name);
         }
         if let Some(mut activity) = state.active.remove(&self.id) {
             activity.milliseconds = activity.started.elapsed().as_millis() as u64;
@@ -645,23 +875,24 @@ pub(super) async fn proxy_request(
     if request.uri().path() == "/server-status" {
         return StatusCode::NOT_FOUND.into_response();
     }
-    let body_limit = pool.body_limit(site);
-    let timeouts = pool.timeouts(site);
-    let deadline = tokio::time::Instant::now() + timeouts.request;
-    if request
-        .body()
-        .size_hint()
-        .upper()
-        .is_some_and(|n| n > body_limit as u64)
-    {
-        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
-    }
-    let Some(mut dispatch) = pool.reserve(&request, site, handshake.is_some()) else {
-        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    let mut dispatch = match pool.reserve(&request, site, handshake.is_some()) {
+        Ok(dispatch) => dispatch,
+        Err(status) => return status.into_response(),
     };
-    let compression = compression::Policy::capture(&request, pool.backends[dispatch.index].compress_public && handshake.is_none());
+    let routes = dispatch.routes.clone();
+    let body_limit = routes.body_limit(site);
+    let timeouts = routes.timeouts(site);
+    let deadline = idle::Deadline::new(timeouts, dispatch.membership.clone());
+    let compression = compression::Policy::capture(
+        &request,
+        routes.backends[dispatch.index].compress_public && handshake.is_none(),
+    );
     let tunnel = if let Some(handshake) = handshake {
-        let Some(sender) = request.extensions().get::<crate::transport::TunnelSender>().cloned() else {
+        let Some(sender) = request
+            .extensions()
+            .get::<crate::transport::TunnelSender>()
+            .cloned()
+        else {
             return StatusCode::NOT_IMPLEMENTED.into_response();
         };
         let client = hyper::upgrade::on(&mut request);
@@ -671,7 +902,7 @@ pub(super) async fn proxy_request(
     };
     let (mut parts, body) = request.into_parts();
     let index = dispatch.index;
-    let application = pool.backends[index].application_host.is_some();
+    let application = routes.backends[index].application_host.is_some();
     let Ok(public_host) = prepare_proxy_headers(&mut parts, application) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
@@ -683,14 +914,25 @@ pub(super) async fn proxy_request(
             return StatusCode::BAD_REQUEST.into_response();
         }
     }
-    let req = Request::from_parts(parts, Body::new(Limited::new(body, body_limit)));
-    let response = match tokio::time::timeout_at(deadline, pool.backends[index].target.send(req, public_host, timeouts)).await {
-        Err(_) => {
-            dispatch.outcome = "failed";
-            return StatusCode::GATEWAY_TIMEOUT.into_response();
+    let upload_clock = deadline.clone();
+    let body = body.map_frame(move |frame| {
+        if frame.data_ref().is_some_and(|data| !data.is_empty()) {
+            upload_clock.progress();
         }
-        Ok(Ok(response)) => response,
-        Ok(Err(error)) => {
+        frame
+    });
+    let req = Request::from_parts(parts, Body::new(Limited::new(body, body_limit)));
+    let exchange = tokio::select! {
+        biased;
+        end = deadline.elapsed() => {
+            dispatch.outcome = "failed";
+            return end.status().into_response();
+        }
+        result = routes.backends[index].target.send(req, public_host, timeouts) => result,
+    };
+    let response = match exchange {
+        Ok(response) => response,
+        Err(error) => {
             dispatch.outcome = "failed";
             let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(error.as_ref());
             while let Some(err) = cause {
@@ -708,6 +950,7 @@ pub(super) async fn proxy_request(
             return StatusCode::BAD_GATEWAY.into_response();
         }
     };
+    deadline.progress();
     if response.status() == StatusCode::SWITCHING_PROTOCOLS {
         if let Some((handshake, sender, client)) = tunnel {
             return websocket::finish(handshake, sender, client, response, dispatch, deadline);
@@ -730,73 +973,15 @@ pub(super) async fn proxy_request(
     let code = parts.status.as_u16();
     {
         let mut state = pool.lock();
-        let server = &mut state.servers[index];
+        let server = state
+            .servers
+            .get_mut(&routes.backends[index].name)
+            .expect("active worker");
         server.answered += 1;
         server.last = Some((code, Instant::now()));
         let activity = state.active.get_mut(&dispatch.id).unwrap();
         activity.status = Some(code);
         activity.outcome = "streaming";
     }
-    if body.is_end_stream() {
-        dispatch.outcome = "complete";
-    }
-    Response::from_parts(
-        parts,
-        Body::new(ObservedBody {
-            inner: body,
-            dispatch,
-            deadline: Box::pin(tokio::time::sleep_until(deadline)),
-            timed_out: false,
-        }),
-    )
-}
-
-struct ObservedBody {
-    inner: Body,
-    dispatch: Dispatch,
-    deadline: Pin<Box<tokio::time::Sleep>>,
-    timed_out: bool,
-}
-impl HttpBody for ObservedBody {
-    type Data = Bytes;
-    type Error = laravel::axum::Error;
-    fn poll_frame(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-    ) -> Poll<Option<Result<Frame<Bytes>, Self::Error>>> {
-        if self.timed_out {
-            return Poll::Ready(None);
-        }
-        // Once response headers are sent, abort the stream rather than
-        // pretending that a 504 can replace the already-committed status.
-        if !self.inner.is_end_stream() && self.deadline.as_mut().poll(cx).is_ready() {
-            self.timed_out = true;
-            self.dispatch.outcome = "failed";
-            self.inner = Body::empty();
-            return Poll::Ready(Some(Err(laravel::axum::Error::new(
-                std::io::Error::new(std::io::ErrorKind::TimedOut, "site request deadline exceeded")
-            ))));
-        }
-        let frame = Pin::new(&mut self.inner).poll_frame(cx);
-        match &frame {
-            Poll::Ready(Some(Ok(frame))) => {
-                if let Some(data) = frame.data_ref() {
-                    self.dispatch.bytes += data.len() as u64;
-                }
-                if self.inner.is_end_stream() {
-                    self.dispatch.outcome = "complete";
-                }
-            }
-            Poll::Ready(None) => self.dispatch.outcome = "complete",
-            Poll::Ready(Some(Err(_))) => self.dispatch.outcome = "failed",
-            Poll::Pending => {}
-        }
-        frame
-    }
-    fn is_end_stream(&self) -> bool {
-        self.timed_out || self.inner.is_end_stream()
-    }
-    fn size_hint(&self) -> SizeHint {
-        self.inner.size_hint()
-    }
+    Response::from_parts(parts, idle::ResponseBody::wrap(body, dispatch, deadline))
 }

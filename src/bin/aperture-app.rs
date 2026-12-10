@@ -9,7 +9,7 @@ use std::process::Stdio;
 
 use aperture::site_sandbox::{bubblewrap, cap_resource, mount_read_only};
 use laravel::console::clap::{self, Parser};
-use rustix::fs::{Mode, OFlags, open};
+use rustix::fs::{Mode, OFlags, fstat, open, stat};
 use rustix::process::Resource;
 
 /// Serve a read-only Linux release in its own filesystem, process and network namespaces.
@@ -17,6 +17,12 @@ use rustix::process::Resource;
 struct Options {
     /// Prepared root filesystem containing /bin/sh, /app and the site's runtime.
     rootfs: PathBuf,
+    /// Mount this prepared application directory read-only at /app inside the runtime.
+    #[arg(long)]
+    app_dir: Option<PathBuf>,
+    /// Size of the site's private /tmp, in MiB. Build-on-start sites may need more space.
+    #[arg(long, default_value_t = 32, value_parser = clap::value_parser!(u64).range(1..=1024))]
+    scratch_mib: u64,
     /// Host loopback port passed to the application. Zero chooses a free port.
     #[arg(long, default_value_t = 0)]
     port: u16,
@@ -28,14 +34,25 @@ struct Options {
     command: Vec<OsString>,
 }
 
-fn main() -> io::Result<()> {
-    let mut options = Options::parse();
-    let root = options.rootfs.canonicalize()?;
-    if root == Path::new("/") {
+fn site_directory(path: &Path) -> io::Result<OwnedFd> {
+    let fd = open(
+        path,
+        OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?;
+    let info = fstat(&fd)?;
+    let host = stat("/")?;
+    if (info.st_dev, info.st_ino) == (host.st_dev, host.st_ino) {
         return Err(io::Error::other(
-            "supply a prepared application root filesystem",
+            "supply a dedicated site directory for the application or runtime",
         ));
     }
+    Ok(fd)
+}
+
+fn main() -> io::Result<()> {
+    let mut options = Options::parse();
+    let root = site_directory(&options.rootfs.canonicalize()?)?;
     if options.command.is_empty() {
         options.command.push("/app/start".into());
     }
@@ -44,13 +61,13 @@ fn main() -> io::Result<()> {
             "the application entry point must be an absolute path inside the sandbox",
         ));
     }
-    let root = open(
-        root,
-        OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
-        Mode::empty(),
-    )?;
     let mut sandbox = bubblewrap(&options.bwrap.canonicalize()?);
     mount_read_only(&mut sandbox, &root, "/")?;
+    let app = options.app_dir.as_deref().map(site_directory).transpose()?;
+    if let Some(fd) = &app {
+        mount_read_only(&mut sandbox, fd, "/app")?;
+    }
+    let scratch = options.scratch_mib << 20;
     sandbox
         .args([
             "--disable-userns",
@@ -67,7 +84,7 @@ fn main() -> io::Result<()> {
             "--remount-ro",
             "/dev",
             "--size",
-            "33554432",
+            &scratch.to_string(),
             "--tmpfs",
             "/tmp",
             "--chdir",
@@ -93,7 +110,7 @@ fn main() -> io::Result<()> {
     for (resource, limit) in [
         (Resource::Nofile, 256),
         (Resource::Core, 0),
-        (Resource::Fsize, 32 << 20),
+        (Resource::Fsize, scratch),
         (Resource::As, 32 << 30),
     ] {
         cap_resource(resource, limit)?;

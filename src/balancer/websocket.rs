@@ -2,9 +2,9 @@
 use std::time::{Duration, Instant};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
+use http_body::Body as _;
 use hyper::upgrade::OnUpgrade;
 use hyper_util::rt::TokioIo;
-use http_body::Body as _;
 use laravel::axum::{
     body::Body,
     extract::Request,
@@ -13,7 +13,11 @@ use laravel::axum::{
 };
 use sha1::{Digest, Sha1};
 
-use super::{Dispatch, upstream};
+use super::{
+    Dispatch,
+    idle::{Deadline, TunnelIo},
+    upstream,
+};
 use crate::transport::TunnelSender;
 
 const KEY: &str = "sec-websocket-key";
@@ -35,7 +39,9 @@ fn single<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
 fn connection_upgrade(headers: &HeaderMap) -> bool {
     let mut found = false;
     for value in headers.get_all(header::CONNECTION) {
-        let Ok(value) = value.to_str() else { return false };
+        let Ok(value) = value.to_str() else {
+            return false;
+        };
         for token in value.split(',').map(str::trim) {
             if HeaderName::from_bytes(token.as_bytes()).is_err() {
                 return false;
@@ -142,9 +148,7 @@ impl Handshake {
             return Err(());
         }
         upstream::end_to_end(headers)?;
-        if single(headers, ACCEPT) != self.accept.to_str().ok()
-            || protocols(headers)? != selected
-        {
+        if single(headers, ACCEPT) != self.accept.to_str().ok() || protocols(headers)? != selected {
             return Err(());
         }
         headers.insert(header::CONNECTION, HeaderValue::from_static("Upgrade"));
@@ -159,7 +163,7 @@ pub(super) fn finish(
     client: OnUpgrade,
     mut response: Response,
     mut dispatch: Dispatch,
-    deadline: tokio::time::Instant,
+    deadline: Deadline,
 ) -> Response {
     if handshake.check_response(response.headers_mut()).is_err() {
         dispatch.outcome = "failed";
@@ -169,7 +173,11 @@ pub(super) fn finish(
     let (parts, body) = response.into_parts();
     {
         let mut state = dispatch.pool.lock();
-        let backend = &mut state.servers[dispatch.index];
+        let name = &dispatch.routes.backends[dispatch.index].name;
+        let backend = state
+            .servers
+            .get_mut(name)
+            .expect("active WebSocket worker");
         backend.answered += 1;
         backend.last = Some((101, Instant::now()));
         if let Some(activity) = state.active.get_mut(&dispatch.id) {
@@ -177,9 +185,16 @@ pub(super) fn finish(
             activity.outcome = "websocket";
         }
     }
-    if sender.attach(async move {
-        let _ = tokio::time::timeout_at(deadline, relay(client, origin, body, dispatch)).await;
-    }).is_err() {
+    if sender
+        .attach(async move {
+            tokio::select! {
+                biased;
+                _ = deadline.elapsed() => {}
+                _ = relay(client, origin, body, dispatch, deadline.clone()) => {}
+            }
+        })
+        .is_err()
+    {
         return StatusCode::BAD_GATEWAY.into_response();
     }
     Response::from_parts(parts, Body::empty())
@@ -190,6 +205,7 @@ async fn relay(
     origin: OnUpgrade,
     origin_body: Body,
     mut dispatch: Dispatch,
+    deadline: Deadline,
 ) {
     // Keep the HTTP upstream task alive until ownership of its socket transfers.
     let Ok((client, origin)) = tokio::try_join!(client, origin) else {
@@ -197,7 +213,7 @@ async fn relay(
         return;
     };
     drop(origin_body);
-    let mut client = TokioIo::new(client);
+    let mut client = TunnelIo(TokioIo::new(client), deadline);
     let mut origin = TokioIo::new(origin);
     let copy = tokio::io::copy_bidirectional(&mut client, &mut origin);
     tokio::pin!(copy);
@@ -219,10 +235,11 @@ async fn relay(
                 // deadline, but cut off revoked/expired fabric membership.
                 let authorized = {
                     let state = dispatch.pool.lock();
-                    matches!(
-                        dispatch.pool.membership(&state, dispatch.index, Instant::now()),
-                        "online" | "configured"
-                    )
+                    let old = &dispatch.routes.backends[dispatch.index];
+                    state.routes.same_authority(&dispatch.routes)
+                        && state.routes.backends.iter().enumerate().any(|(i, b)|
+                            b.websocket && b.same_assignment(old) && matches!(
+                                state.routes.membership(&state, i, Instant::now()), "online" | "configured"))
                 };
                 if !authorized {
                     break;

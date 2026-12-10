@@ -39,6 +39,10 @@ Aperture serves ASP.NET Core on Kestrel, Django on Gunicorn, Rails on Puma, Expr
 
 Choose `round_robin` or `least_connections` in the backend pool configuration. Aperture automatically skips unhealthy, saturated, or unauthorized servers. The administration page at `/server-status` shows the backend serving each active request, recent replies, and per-server traffic. Plain text and JSON views are available.
 
+The gateway can hot-reload its routing file and named-site idle deadlines while it serves traffic. A rejected update leaves the last good configuration active. Operators can inspect the active generation and roll back the previous change on the running gateway. [Hot reload and rollback](docs/load-balancing.md#hot-reload-and-rollback) · [Per-site deadlines](docs/gateway-limits.md#per-site-timeout-overrides)
+
+A site can also reload its own application code. A local watcher stages each edit in a separate sandbox, waits for readiness, and drains the old worker. Operators can restore the previous warm release while the gateway keeps serving other sites. [Run the two-worker example](docs/http-applications.md#hot-reload-tenant-code)
+
 The local demo pairs real Parallax identities and carries a Nucleus member heartbeat over a Nebula relay. Two isolated HTTP workers answer requests through Aperture. Revoke a member and the balancer removes it from rotation while its HTTP health probe still succeeds. [Run the demo and configure a pool](docs/load-balancing.md)
 
 

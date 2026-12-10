@@ -18,6 +18,12 @@ pub struct WorkerCommand {
     /// Maximum time to wait for drain or readmission, in seconds.
     #[arg(long, global = true, default_value_t = 15, value_parser = clap::value_parser!(u64).range(1..=120))]
     timeout: u64,
+    /// Require the running gateway to identify this site on every control operation.
+    #[arg(long, global = true)]
+    expect_site: Option<String>,
+    /// Require this exact configured endpoint on every control operation.
+    #[arg(long, global = true)]
+    expect_address: Option<String>,
 }
 
 #[derive(clap::Subcommand)]
@@ -30,6 +36,9 @@ enum Action {
         /// Require this admission revision. Defaults to the observed revision.
         #[arg(long)]
         revision: Option<u64>,
+        /// Also allow preparing an excluded, idle slot before its first ready peer exists.
+        #[arg(long)]
+        allow_excluded: bool,
     },
     /// Reopen a drained slot and wait for a new readiness observation.
     Resume {
@@ -48,10 +57,14 @@ impl WorkerCommand {
         ))?;
         let directory = directory(&path)?;
         let socket = pinned_path(&directory).join(SOCKET);
-        let (worker, drain, expected) = match self.action {
-            Action::Status { worker } => (worker, None, None),
-            Action::Drain { worker, revision } => (worker, Some(true), revision),
-            Action::Resume { worker, revision } => (worker, Some(false), Some(revision)),
+        let (worker, drain, expected, allow_excluded) = match self.action {
+            Action::Status { worker } => (worker, None, None, false),
+            Action::Drain {
+                worker,
+                revision,
+                allow_excluded,
+            } => (worker, Some(true), revision, allow_excluded),
+            Action::Resume { worker, revision } => (worker, Some(false), Some(revision), false),
         };
         let deadline = Instant::now() + Duration::from_secs(self.timeout);
         let call = async |operation| -> io::Result<Status> {
@@ -62,6 +75,8 @@ impl WorkerCommand {
                     &Request {
                         worker: worker.clone(),
                         operation,
+                        expected_site: self.expect_site.clone(),
+                        expected_address: self.expect_address.clone(),
                     },
                 )
                 .await?;
@@ -78,7 +93,9 @@ impl WorkerCommand {
         let mut status = call(Operation::Status).await?;
         if let Some(drain) = drain {
             let revision = expected.unwrap_or(status.revision);
-            let operation = if drain {
+            let operation = if allow_excluded {
+                Operation::Prepare { revision }
+            } else if drain {
                 Operation::Drain { revision }
             } else {
                 Operation::Resume { revision }

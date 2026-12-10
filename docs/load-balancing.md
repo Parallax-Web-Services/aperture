@@ -33,7 +33,7 @@ Both synthetic responders run with separate user, mount, PID, IPC, network, and 
 
 ## Configure a pool
 
-Point `APERTURE_BALANCER_CONFIG` at an operator-managed JSON file and restart Aperture. Each backend implements its selected health path with a 2xx response when ready. This example uses two local HTTP origins.
+Set `APERTURE_BALANCER_CONFIG` to the operator-managed JSON file when starting Aperture. The running gateway detects edits to this file. Each backend implements its selected health path with a 2xx response when ready. This example uses two local HTTP origins.
 
 ```json
 {
@@ -52,8 +52,25 @@ Point `APERTURE_BALANCER_CONFIG` at an operator-managed JSON file and restart Ap
 - Local PHP-FPM origins use `php_fpm_socket` and FastCGI. The worker executes its fixed Laravel front controller and receives the public host, scheme, and peer address. Its row on the status page identifies the Unix socket. [PHP configuration and verification](php-fpm.md)
 - An optional `nucleus` object sets `map_address` to the local resource map socket address, `token_env` to the variable holding its bearer token, and `fabric_id` and `viewer_node_id` to the expected full identities. Add the enrolled `node_id` to every backend in that pool. The operator supplies the service-address mapping. The resource map supplies membership and heartbeat state. The two inputs authorize routing only in combination with a passing application probe.
 - Health and membership refresh in the background. Selection reads local state. Fresh HTTP probes last six seconds. A fabric view expires six seconds after collection and its online receipt is capped at ten seconds. Repeating a view cannot extend its validity. Revocation, invalid identity, and authorization denial remove eligibility on observation. An unreachable map can use the last accepted view until expiry.
-- A pool supports up to 32 backends with 1–64 concurrent application requests per backend. Exhausted or unavailable capacity returns 503. A failed upstream exchange returns 502 unless the request exceeded its body limit. Aperture makes one upstream attempt per request. An interrupted write can have committed.
+- A pool supports up to 32 backends with 1–64 concurrent application requests per backend. Exhausted or unavailable capacity returns 503. An upstream connection failure returns 502, an expired request before response headers returns 504, and an oversized request returns 413. Aperture makes one upstream attempt per request. An interrupted write can have committed.
 - The current profile limits request bodies to 1 MiB, upstream connection and response-header acquisition to three seconds, and connection lifetime to 15 seconds. It preserves the request path, query, and body bytes, removes hop-by-hop headers, sets the Host for HTTP origins, and discards untrusted forwarding headers. General CONNECT, non-WebSocket protocol upgrades, HTTP/2 and HTTP/3 extended CONNECT, and Apache configuration parsing remain outside this profile. The opt-in HTTP/1.1 WebSocket profile below is implemented in source but not yet qualified.
+
+## Hot reload and rollback
+
+The gateway checks the contents of `APERTURE_BALANCER_CONFIG` once per second. Publish the complete JSON file with an atomic rename in the same directory. A new file with the same length and timestamp is still detected. Aperture reads up to 64 KiB of routing JSON and 4 MiB per upstream CA bundle. It validates the candidate and probes newly introduced or changed eligible workers before switching routing generations. Unchanged workers keep their health observations, in-flight limits and drain holds. Each new request takes one routing generation. An admitted HTTP response can finish on its original origin while a new request uses the replacement.
+
+| Operation | Effect on the running gateway |
+| --- | --- |
+| Save or replace the routing file | A valid candidate becomes active on the existing listeners. A failed check leaves the serving generation intact. The watcher checks a rejected candidate again after five seconds. |
+| `kill -HUP "$aperture_pid"` | Reread the routing file immediately, including upstream CA files. Certbot also reloads its certificate snapshot when configured. Each succeeds or fails independently. |
+| `kill -USR1 "$aperture_pid"` | Revalidate and activate the previous configuration as a new generation. One rollback is retained in process memory. Another rollback requires a subsequent forward activation. |
+| Read `/server-status?format=json` on the loopback admin listener | Inspect `routing_generation`, `previous_routing_generation` and `routing_reload_error`. The HTML and plain-text views also show the active generation and any rejection. |
+
+Rollback leaves the operator's file on disk intact and suppresses automatic reapplication of those same bytes. To keep the rollback across restart, restore that version of the file as well. An explicit HUP can reapply the file on disk. The first generation after process startup is 1.
+
+A rollback rechecks current worker admission, Nucleus membership and TLS trust. Each CA path is read from disk again, including when only the contents of a bundle changed. Drain holds and membership expiry continue to apply. A trust-authority change cuts off work that relied on the former authority. A WebSocket also closes when its authorized backend assignment or WebSocket permission is removed. Requests already using a worker continue counting against capacity after a rename, and transferring a busy endpoint to another site waits for the old site's work to finish.
+
+Routing reload changes gateway and named-site policy. Listener addresses and global environment ceilings are startup settings. For tenant code changes, the site watcher starts a new sandbox, waits for gateway admission and drains the old version. [Gateway limits](gateway-limits.md) · [Hot reload tenant code](http-applications.md#hot-reload-tenant-code)
 
 ## Drain and replace a worker
 
@@ -71,7 +88,7 @@ target/debug/aperture worker status alpha
 target/debug/aperture worker drain alpha --timeout 15
 ```
 
-A new drain requires another eligible backend belonging to the same site. The gateway then closes admission to `alpha` under the same lock used to assign requests. Server status shows `draining` while previously assigned requests are active and `drained` when their responses finish or the clients disconnect. A successful drain prints JSON including `routing: "drained"`, `active: 0` and the worker's `revision`. The gateway persists the hold across restart.
+A new drain normally requires another eligible backend belonging to the same site. The site watcher uses `drain --allow-excluded` to prepare an already excluded, idle slot on cold start. Draining a serving worker still requires an available peer. Operators can add `--expect-site SITE` and `--expect-address ADDRESS` to any worker command to require a matching assignment. The gateway closes admission under the same lock used to assign requests. Server status shows `draining` while previously assigned requests are active and `drained` when their responses finish or the clients disconnect. A successful drain prints JSON including `routing: "drained"`, `active: 0` and the worker's `revision`. The gateway persists the hold across restart.
 
 After a successful drain, stop the old process and start its replacement at the configured address or Unix socket. Pass the returned revision to resume. For example, if the drain returned revision 1, run the following command.
 
@@ -121,9 +138,9 @@ Normal HTTP requests retain their original routing. Upgrade requests select only
 
 The gateway checks the HTTP/1.1 GET handshake, version, nonce, origin's 101 acceptance hash and selected subprotocol. Invalid upgrades are rejected. Extension negotiation is disabled in this profile; the origin must accept uncompressed WebSocket connections. Frames are opaque and relayed with bounded bidirectional buffers, not parsed by the gateway. The application must enforce message-size and message-rate limits. Unsolicited upgrades, arbitrary CONNECT, HTTP/2 extended CONNECT and HTTP/3 WebSockets are unsupported.
 
-An upgraded socket retains its listener connection slot and the backend's in-flight reservation until it closes or reaches the configured connection lifetime. Increase `APERTURE_CONNECTION_TIMEOUT_SECS` from its existing 15-second default for longer sessions; it remains an absolute deadline rather than an idle timeout. The upgrade handshake is limited by the normal upstream deadlines. Worker drain prevents new sessions but does not forcibly drop an authorized existing session; the worker operator's drain command may time out if sessions remain. Gateway shutdown cancels tunnels, and fabric revocation/expiry cuts off existing tunnels on a periodic membership check. No reconnect, replay or session migration is provided by transparent proxying.
+An upgraded socket keeps its listener slot and worker reservation for the session. Byte progress in either direction resets its idle clock. Increase the absolute connection and request lifetimes for longer sessions. The upstream response deadline covers the upgrade handshake. Draining stops new sessions, and an existing authorized session can finish within its deadlines. Shutdown, membership revocation or expiry, and removal of the authorized WebSocket assignment close the tunnel. [Per-site idle and request deadlines](gateway-limits.md#per-site-timeout-overrides)
 
-The status view counts the 101 reply and holds a backend activity entry labeled websocket while the tunnel is open. Completed relay bytes are recorded after a clean copy completes; aborted tunnels may have incomplete byte accounting. Native application WebSocket sessions, HTTP/2/3 upgrades, configurable idle limits, extension qualification and conformance/failure testing remain separate.
+The status view counts the 101 reply and holds a backend activity entry labeled websocket while the tunnel is open. Completed relay bytes are recorded after a clean copy completes; aborted tunnels may have incomplete byte accounting. Native application WebSocket sessions, HTTP/2/3 upgrades, extension qualification and conformance/failure testing remain separate.
 
 
 ## Dynamic public-response gzip

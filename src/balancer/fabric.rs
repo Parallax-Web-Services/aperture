@@ -53,6 +53,14 @@ pub(super) struct Snapshot {
 }
 
 impl Snapshot {
+    pub(super) fn valid_until(&self, node: &str) -> Option<Instant> {
+        self.nodes
+            .get(node)
+            .copied()
+            .flatten()
+            .map(|until| self.expires.min(until))
+    }
+
     pub fn membership(&self, node: &str, now: Instant) -> &'static str {
         if now >= self.expires {
             return "expired";
@@ -79,6 +87,13 @@ pub(super) enum Observation {
 }
 
 impl Source {
+    pub(super) fn same_authority(&self, other: &Self) -> bool {
+        self.target.address == other.target.address
+            && self.token == other.token
+            && self.fabric_id == other.fabric_id
+            && self.viewer == other.viewer
+    }
+
     pub fn new(config: Config) -> Result<Self, Failure> {
         if !config.map_address.ip().is_loopback()
             || !valid_id(&config.fabric_id)
