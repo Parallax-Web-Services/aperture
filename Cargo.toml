@@ -29,7 +29,7 @@ httpdate = "=1.0.3"
 httparse = "=1.10.1"
 hyper = { version = "=1.11.1", features = ["client", "http1", "http2", "server"] }
 hyper-util = { version = "=0.1.21", features = ["server-auto", "service", "tokio"] }
-laravel-rust = { version = "=0.1.5", default-features = false }
+laravel-rust = { version = "0.7", default-features = false }
 percent-encoding = "=2.3.2"
 quinn = { version = "=0.11.12", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
 redis = { version = "=1.7.0", default-features = false, features = ["connection-manager", "tokio-rustls-comp"] }

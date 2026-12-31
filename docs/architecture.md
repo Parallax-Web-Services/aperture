@@ -53,7 +53,7 @@ Static file access occurs through a sandboxed responder or an equivalently const
 
 ## Framework boundary
 
-Laravel Rust is a beta framework built on Axum and Tokio. The [M0 streaming spike](m0-streaming.md) pins Laravel Rust 0.1.5 and serves its health endpoint on a separate loopback listener. The raw listener uses a standalone Axum router. Hyper handles HTTP/1.1 and HTTP/2 on TCP, and Quinn and Hyperium h3 dispatch HTTP/3 on UDP to the same routers. [Official installation](https://laravel.com/rust/docs/installation) and [middleware documentation](https://laravel.com/rust/docs/middleware).
+Laravel Rust is a beta framework built on Axum and Tokio. The [M0 streaming spike](m0-streaming.md) uses Laravel Rust to serve its health endpoint on a separate loopback listener. [Cargo.toml](../Cargo.toml) allows compatible framework updates. [Cargo.lock](../Cargo.lock) records the tested release. The raw listener uses a standalone Axum router. Hyper handles HTTP/1.1 and HTTP/2 on TCP, and Quinn and Hyperium h3 dispatch HTTP/3 on UDP to the same routers. [Official installation](https://laravel.com/rust/docs/installation) and [middleware documentation](https://laravel.com/rust/docs/middleware).
 
 Ordinary framework handlers may read bodies and apply application input transformations. Transparent proxy traffic must preserve the required request bytes and protocol behavior without accidentally inheriting form processing, sessions, cookies or CSRF behavior. [Official request documentation](https://laravel.com/rust/docs/requests).
 

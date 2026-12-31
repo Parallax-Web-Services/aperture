@@ -51,7 +51,7 @@ Recorded: 2026-12-03.
 
 | Question | Evidence needed | Decision point |
 | --- | --- | --- |
-| How should the request engine and adapter types be organized as the executable grows? | The [streaming spike](m0-streaming.md) pins Laravel Rust 0.1.5 and Rust 1.99.0. The remaining M0 work needs shared types and a dependency review. | M0 |
+| How should the request engine and adapter types be organized as the executable grows? | The [streaming spike](m0-streaming.md) uses Laravel Rust on Rust 1.99.0. Cargo locks the tested framework release and accepts compatible updates during dependency refreshes. The remaining M0 work needs shared types and a dependency review. | M0 |
 | Host service manager and sandbox implementation? | Isolation tests, supported kernel capabilities and lifecycle behavior. | M1 |
 | Apache 2.4 and Nginx reference versions? | Representative configs and supported deployment targets. | M1/M2 |
 | How are regex dialects preserved safely? | Compatibility fixtures, execution limits and engine tradeoffs. | M2 |

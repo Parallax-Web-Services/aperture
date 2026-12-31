@@ -84,12 +84,12 @@ The pinned HTTP/3 stack has a known upload limitation when an empty DATA frame p
 
 The administration listener boots Laravel through `Application::configure`, `with_routing` and `boot`. It serves Laravel's public `into_router` integration behind an explicit health route. The streaming fixture has its own Axum router outside Laravel's global and route-group middleware, including the form, session and CSRF paths. All three HTTP versions dispatch through those routers and apply the same streaming fixture body cap.
 
-[Cargo.toml](../Cargo.toml) pins direct crate versions. [Cargo.lock](../Cargo.lock) records the full dependency resolution and registry checksums. The Laravel package's source metadata matches commit `8e5cd9b7918d1bc53e1bda85065f3d4a66903118`. The crate manifests declare MIT for the HTTP crates, MIT or Apache-2.0 for Quinn and tokio-rustls, and Apache-2.0, ISC, or MIT for Rustls.
+[Cargo.toml](../Cargo.toml) allows compatible Laravel Rust patch releases. Run `cargo update -p laravel-rust` to review an update and use `cargo build --locked` to reproduce the tested graph. [Cargo.lock](../Cargo.lock) records the full dependency resolution and registry checksums. The Laravel package's source metadata matches commit `8336a86f239bbc495434dc3fb99fad769ae12743`. The crate manifests declare MIT for the HTTP crates, MIT or Apache-2.0 for Quinn and tokio-rustls, and Apache-2.0, ISC, or MIT for Rustls.
 
-| Component | Pinned version | Upstream |
+| Component | Tested version | Upstream |
 | --- | --- | --- |
 | Rust toolchain | 1.99.0 | [Rust release](https://github.com/rust-lang/rust/releases/tag/1.99.0) |
-| Laravel Rust | 0.1.5 | [Framework source at the published revision](https://github.com/laravel/rust-framework/tree/8e5cd9b7918d1bc53e1bda85065f3d4a66903118) |
+| Laravel Rust | 0.7.0 | [Framework source at the published revision](https://github.com/laravel/rust-framework/tree/8336a86f239bbc495434dc3fb99fad769ae12743) |
 | Axum, via Laravel | 0.8.9 | [Axum crate](https://crates.io/crates/axum/0.8.9) |
 | Tokio | 1.53.2 | [Tokio crate](https://crates.io/crates/tokio/1.53.2) |
 | Hyper and Hyper utilities | 1.11.1 and 0.1.21 | [Hyper crate](https://crates.io/crates/hyper/1.11.1), [Hyper utilities crate](https://crates.io/crates/hyper-util/0.1.21) |
