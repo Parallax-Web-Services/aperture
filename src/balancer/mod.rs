@@ -2,6 +2,7 @@ mod compression;
 mod fabric;
 mod fastcgi;
 mod idle;
+pub(super) mod origin;
 pub(super) mod readiness;
 pub(super) mod reload;
 mod status;

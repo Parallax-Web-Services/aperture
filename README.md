@@ -39,6 +39,10 @@ A site can also reload its own application code. A local watcher stages each edi
 The local demo pairs real Parallax identities and carries a Nucleus member heartbeat over a Nebula relay. Two isolated HTTP workers answer requests through Aperture. Revoke a member and the balancer removes it from rotation while its HTTP health probe still succeeds. [Run the demo and configure a pool](docs/load-balancing.md)
 
 
+### Isolated site origins
+
+On an existing PCP host, an account gateway can forward to a dedicated `aperture origin /site.json` process. It serves a static release or connects to the site's own PHP-FPM socket. The [origin profiles and isolation requirements](docs/site-origins.md) cover the dashboard, static publications, WordPress and PHP sites.
+
 ### Virtual hosts, ZhQL and MCP
 
 Park a hostname and issue its certificate with `add vhost shop.example.test, with certbot`. When the site's workers are ready, `bind vhost shop.example.test to site shop` routes the next request and retains the certificate. The native commands and stdio MCP tools use the same persistent registry. Aperture serves HTTP-01 challenges and reloads renewed certificates by SNI. [Register a vhost and configure Certbot](docs/virtual-hosts.md)

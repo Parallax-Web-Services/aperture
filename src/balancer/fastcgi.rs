@@ -34,6 +34,16 @@ const RESPONSE_LIMIT: usize = 8 * 1024 * 1024;
 #[error("request rejected by the PHP front-controller profile ({0})")]
 pub(super) struct ClientError(pub StatusCode);
 
+/// Only a dedicated origin process sets this after selecting a verified script.
+/// Neither URI parameters nor forwarded HTTP fields can supply it.
+#[derive(Clone)]
+pub(super) struct Script {
+    pub root: String,
+    pub name: String,
+    pub filename: String,
+    pub secure: bool,
+}
+
 pub(super) struct Endpoint(PathBuf);
 impl Endpoint {
     pub fn new(path: PathBuf) -> Result<Self, Failure> {
@@ -73,13 +83,21 @@ impl Endpoint {
         };
         // PHP reads CGI input using CONTENT_LENGTH. With chunked input the length
         // becomes known only after consuming the gateway's already-limited body.
+        let max = if parts.extensions.get::<Script>().is_some() {
+            limits::get().body_bytes
+        } else {
+            limits::PHP_BODY_BYTES
+        };
         let length = match declared {
-            Some(n) if n > limits::PHP_BODY_BYTES as u64 => {
+            Some(n) if n > max as u64 => {
                 return Err(ClientError(StatusCode::PAYLOAD_TOO_LARGE).into());
             }
             Some(n) => n,
             None => {
-                let collected = body.collect().await?;
+                let collected = http_body_util::Limited::new(body, max).collect().await
+                    .map_err(|e| if e.is::<http_body_util::LengthLimitError>() {
+                        ClientError(StatusCode::PAYLOAD_TOO_LARGE)
+                    } else { ClientError(StatusCode::BAD_REQUEST) })?;
                 if collected.trailers().is_some() {
                     return Err(ClientError(StatusCode::BAD_REQUEST).into());
                 }
@@ -241,7 +259,8 @@ fn parameters(parts: &Parts, length: u64) -> Result<Vec<u8>, ClientError> {
     if host.contains('@') || authority.host().is_empty() {
         return Err(bad());
     }
-    let https = parts.extensions.get::<TlsServerName>().is_some();
+    let script = parts.extensions.get::<Script>();
+    let https = script.map_or_else(|| parts.extensions.get::<TlsServerName>().is_some(), |s| s.secure);
     let server_port = authority
         .port_u16()
         .unwrap_or(if https { 443 } else { 80 })
@@ -252,9 +271,9 @@ fn parameters(parts: &Parts, length: u64) -> Result<Vec<u8>, ClientError> {
     for (key, value) in [
         ("GATEWAY_INTERFACE", "CGI/1.1"),
         ("SERVER_SOFTWARE", "Aperture"),
-        ("SCRIPT_FILENAME", "/app/public/index.php"),
-        ("SCRIPT_NAME", "/index.php"),
-        ("DOCUMENT_ROOT", "/app/public"),
+        ("SCRIPT_FILENAME", script.map_or("/app/public/index.php", |s| s.filename.as_str())),
+        ("SCRIPT_NAME", script.map_or("/index.php", |s| s.name.as_str())),
+        ("DOCUMENT_ROOT", script.map_or("/app/public", |s| s.root.as_str())),
         ("REQUEST_METHOD", parts.method.as_str()),
         (
             "REQUEST_URI",

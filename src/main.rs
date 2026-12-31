@@ -1,4 +1,6 @@
 mod balancer;
+#[path = "bin/aperture-static/files.rs"]
+mod files;
 mod certbot;
 mod ingress;
 mod limits;
@@ -35,6 +37,11 @@ const HEALTH_PATH: &str = "/healthz";
 
 fn main() -> Result<ExitCode, Box<dyn Error>> {
     limits::configure()?;
+    if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("origin")) {
+        let path = env::args_os().nth(2).ok_or("origin requires a configuration file")?;
+        tokio::runtime::Runtime::new()?.block_on(balancer::origin::run(path))?;
+        return Ok(ExitCode::SUCCESS);
+    }
     let databases = DatabaseManager::from_env().map_err(|error| error.to_string())?;
     let app = Application::configure()
         .replace_env(Env::default())

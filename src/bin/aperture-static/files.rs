@@ -18,14 +18,53 @@ use tokio::io::AsyncReadExt;
 use tokio_util::io::ReaderStream;
 
 pub fn open_beneath(root: &File, path: &Path) -> rustix::io::Result<File> {
-    let fd = openat2(
+    let fd = match openat2(
         root,
         path,
         OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK | OFlags::NOCTTY,
         Mode::empty(),
         ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_XDEV,
-    )?;
+    ) {
+        // Some systemd syscall filters do not implement openat2. Keep the
+        // same no-symlink, beneath-root and no-mount-crossing guarantees.
+        Err(Errno::NOSYS) => return open_components(root, path),
+        other => other?,
+    };
     Ok(File::from(fd))
+}
+
+fn open_components(root: &File, path: &Path) -> rustix::io::Result<File> {
+    use rustix::fs::{AtFlags, StatxFlags, openat, statx};
+    use std::path::Component;
+
+    fn mount(file: &File) -> rustix::io::Result<u64> {
+        let info = statx(file, "", AtFlags::EMPTY_PATH, StatxFlags::MNT_ID)?;
+        if info.stx_mask & StatxFlags::MNT_ID.bits() == 0 {
+            return Err(Errno::NOTSUP);
+        }
+        Ok(info.stx_mnt_id)
+    }
+    let expected = mount(root)?;
+    let mut parent = root.try_clone().map_err(|_| Errno::MFILE)?;
+    let mut parts = path.components().peekable();
+    while let Some(part) = parts.next() {
+        let name = match part {
+            Component::Normal(name) => name,
+            Component::CurDir => continue,
+            _ => return Err(Errno::ACCESS),
+        };
+        let flags = OFlags::CLOEXEC | OFlags::NOFOLLOW | if parts.peek().is_some() {
+            OFlags::PATH | OFlags::DIRECTORY
+        } else {
+            OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOCTTY
+        };
+        let child = File::from(openat(&parent, name, flags, Mode::empty())?);
+        if mount(&child)? != expected {
+            return Err(Errno::XDEV);
+        }
+        parent = child;
+    }
+    Ok(parent)
 }
 
 fn open_status(error: Errno) -> StatusCode {
@@ -39,7 +78,7 @@ fn open_status(error: Errno) -> StatusCode {
     }
 }
 
-fn relative_path(raw: &str) -> Result<PathBuf, StatusCode> {
+pub(crate) fn relative_path(raw: &str) -> Result<PathBuf, StatusCode> {
     if raw.len() > 4096 {
         return Err(StatusCode::URI_TOO_LONG);
     }
@@ -97,6 +136,20 @@ fn content_type(path: &Path) -> Option<&'static str> {
             "ico" => "image/x-icon",
             "woff2" => "font/woff2",
             "mp4" => "video/mp4",
+            "mp3" => "audio/mpeg",
+            "m4a" => "audio/mp4",
+            "wav" => "audio/wav",
+            "ogg" => "audio/ogg",
+            "webm" => "video/webm",
+            "woff" => "font/woff",
+            "ttf" => "font/ttf",
+            "otf" => "font/otf",
+            "eot" => "application/vnd.ms-fontobject",
+            "xml" => "text/xml",
+            "bmp" => "image/bmp",
+            "avif" => "image/avif",
+            "pdf" => "application/pdf",
+            "vtt" => "text/vtt",
             _ => return None,
         },
     )
@@ -229,7 +282,13 @@ pub fn respond(root: &File, parts: &Parts) -> Response {
 }
 
 fn serve_file(root: &File, parts: &Parts) -> Result<Response, StatusCode> {
-    let mut path = relative_path(parts.uri.path())?;
+    serve_path(root, parts, relative_path(parts.uri.path())?)
+}
+
+pub(crate) fn serve_path(root: &File, parts: &Parts, mut path: PathBuf) -> Result<Response, StatusCode> {
+    if parts.method != Method::GET && parts.method != Method::HEAD {
+        return Err(StatusCode::METHOD_NOT_ALLOWED);
+    }
     let mut file = open_beneath(root, &path).map_err(open_status)?;
     let mut metadata = file
         .metadata()
@@ -259,7 +318,7 @@ fn serve_file(root: &File, parts: &Parts) -> Result<Response, StatusCode> {
         metadata = file
             .metadata()
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    } else if parts.uri.path().ends_with('/') {
+    } else if parts.uri.path().ends_with('/') && !path.ends_with("index.html") {
         return Err(StatusCode::NOT_FOUND);
     }
     if !metadata.is_file() || metadata.nlink() != 1 {
@@ -354,4 +413,23 @@ fn serve_file(root: &File, parts: &Parts) -> Result<Response, StatusCode> {
         .header(header::ACCEPT_RANGES, "bytes")
         .body(body)
         .unwrap())
+}
+
+#[cfg(test)]
+mod component_tests {
+    use super::*;
+
+    #[test]
+    fn component_opens_reject_links_and_parent_paths() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("safe")).unwrap();
+        std::fs::write(root.path().join("safe/file"), "data").unwrap();
+        std::os::unix::fs::symlink("safe", root.path().join("link")).unwrap();
+        std::os::unix::fs::symlink("file", root.path().join("safe/link")).unwrap();
+        let dir = File::open(root.path()).unwrap();
+        assert!(open_components(&dir, Path::new("safe/file")).is_ok());
+        for bad in ["link/file", "safe/link", "safe/../safe/file", "/safe/file"] {
+            assert!(open_components(&dir, Path::new(bad)).is_err());
+        }
+    }
 }
