@@ -29,10 +29,12 @@ The runner creates six local certificates and registrations. It verifies SNI and
 
 ## Connect a site
 
+Install the [CLI and worker binaries](cli.md) before starting this example.
+
 For a native release, prepare a filesystem containing the runtime, its libraries, assets, `/bin/sh`, `/app`, and an executable `/app/start`. The launcher passes a pre-bound IPv4 loopback TCP listener as fd 3 with `LISTEN_FDS=1` and `LISTEN_PID` set to the site process. A shell entry point should `exec` its server to retain that PID. The launcher also accepts an absolute entry point and literal arguments after `--`. This example runs the packaged Express application on port 19021.
 
 ```sh
-target/debug/aperture-app target/runtime-sites/node --port 19021
+aperture-app target/runtime-sites/node --port 19021
 ```
 
 The launcher prints the bound address. Aperture starts routing after the application's readiness probe succeeds. For an existing HTTP service in its own site sandbox, use its reachable address in the same backend configuration. A remote backend requires certificate-verified TLS with a configured server name and CA. Restrict access to the backend to trusted gateway callers wherever an application honors proxy headers. The launcher's loopback listener is reachable by other processes in the gateway host's network namespace.
@@ -55,11 +57,8 @@ Save this as `target/apps.json` for the Express example.
 In another terminal, register the hostname and run the gateway with the same pool and registry.
 
 ```sh
-export APERTURE_BALANCER_CONFIG="$PWD/target/apps.json"
-export APERTURE_VHOST_DIR="$PWD/target/app-vhosts"
-install -d -m 700 "$APERTURE_VHOST_DIR"
-target/debug/aperture vhost:add store.example.test --site store
-APERTURE_STREAM_PORT=18080 APERTURE_ADMIN_PORT=18081 target/debug/aperture
+aperture vhost add store.example.test --site store --config target/apps.json --registry target/app-vhosts
+aperture serve --config target/apps.json --registry target/app-vhosts --port 18080
 ```
 
 With this cleartext example running, the following request returns `node`. The six-site runner configures HTTPS automatically for its local certificates. Persistent HTTPS deployments can use the gateway's TLS configuration or per-host Certbot certificates. [TLS configuration](m0-streaming.md#enable-https-and-http3) · [Per-host certificates](virtual-hosts.md)
@@ -100,8 +99,8 @@ Save this pool at `target/watch-pool.json`. Reserve two unused loopback ports fo
 Start the gateway. After it prints its listener addresses, start the watcher under the same operator account in this shell.
 
 ```sh
-target/debug/aperture vhost:add shop.example.test --site shop
-APERTURE_STREAM_PORT=18080 APERTURE_ADMIN_PORT=18081 target/debug/aperture &
+aperture vhost add shop.example.test --site shop
+aperture serve --port 18080 --admin-port 18081 &
 gateway_pid=$!
 ```
 
@@ -115,7 +114,7 @@ Once the watcher reports the serving release, request the site. Change the respo
 
 ```sh
 curl --noproxy '*' --resolve shop.example.test:18080:127.0.0.1 http://shop.example.test:18080/
-target/debug/aperture worker status shop-a
+aperture worker status shop-a
 kill -USR1 "$site_watcher"
 ```
 

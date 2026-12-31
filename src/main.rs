@@ -1,9 +1,11 @@
 mod balancer;
+mod certbot;
+mod cli;
 #[path = "bin/aperture-static/files.rs"]
 mod files;
-mod certbot;
 mod ingress;
 mod limits;
+mod preview;
 mod transport;
 mod vhost;
 
@@ -35,13 +37,22 @@ use vhost::Vhosts;
 const STREAM_PATH: &str = "/_aperture/stream";
 const HEALTH_PATH: &str = "/healthz";
 
-fn main() -> Result<ExitCode, Box<dyn Error>> {
-    limits::configure()?;
-    if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("origin")) {
-        let path = env::args_os().nth(2).ok_or("origin requires a configuration file")?;
-        tokio::runtime::Runtime::new()?.block_on(balancer::origin::run(path))?;
-        return Ok(ExitCode::SUCCESS);
+fn main() -> ExitCode {
+    match run() {
+        Ok(code) => code,
+        Err(error) => {
+            eprintln!("Aperture: {error}");
+            ExitCode::FAILURE
+        }
     }
+}
+
+fn run() -> Result<ExitCode, Box<dyn Error>> {
+    let command = cli::parse()?;
+    if let cli::Start::Done(code) = command {
+        return Ok(code);
+    }
+    limits::configure()?;
     let databases = DatabaseManager::from_env().map_err(|error| error.to_string())?;
     let app = Application::configure()
         .replace_env(Env::default())
@@ -59,22 +70,11 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
         })
         .try_create()?;
 
-    match env::args_os().nth(1) {
-        Some(command)
-            if ["db:ping", "vhost:add", "vhost:bind", "worker"]
-                .iter()
-                .any(|name| command == *name) =>
-        {
-            Ok(app.run())
-        }
-        Some(_) => Err(
-            "Unknown command. Available commands are db:ping, vhost:add, vhost:bind and worker."
-                .into(),
-        ),
-        None => {
-            tokio::runtime::Runtime::new()?.block_on(serve(app))?;
-            Ok(ExitCode::SUCCESS)
-        }
+    if let cli::Start::Server(options) = command {
+        tokio::runtime::Runtime::new()?.block_on(start(app, options))?;
+        Ok(ExitCode::SUCCESS)
+    } else {
+        Ok(app.run())
     }
 }
 
@@ -82,27 +82,38 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
 #[derive(clap::Parser)]
 #[command(name = "vhost:add")]
 struct VhostAdd {
+    /// Exact DNS name, for example shop.test.
     hostname: String,
     /// Route to eligible backends configured for this site. Omit to park the host.
     #[arg(long)]
     site: Option<String>,
 }
 
+impl VhostAdd {
+    fn register(
+        &self,
+        registry: &Vhosts,
+        config: Option<std::path::PathBuf>,
+    ) -> io::Result<vhost::Registration> {
+        if let Some(site) = &self.site {
+            let file = config.clone();
+            let pool = balancer::Balancer::configured(config).map_err(io::Error::other)?;
+            if !pool.has_site(site) {
+                return Err(io::Error::other(match file {
+                    Some(path) => format!("No backends for {site} in {}.", path.display()),
+                    None => "site has no backends in APERTURE_BALANCER_CONFIG".into(),
+                }));
+            }
+        }
+        registry.add(&self.hostname, self.site.as_deref())
+    }
+}
+
 #[laravel::console::command]
 impl VhostAdd {
     async fn handle(self, console: &mut Console) -> laravel::Result<()> {
-        let registry = Vhosts::for_operator()?;
-        if let Some(site) = &self.site {
-            let pool = balancer::Balancer::from_env().map_err(io::Error::other)?;
-            if !pool.has_site(site) {
-                return Err(
-                    io::Error::other("site has no backends in APERTURE_BALANCER_CONFIG").into(),
-                );
-            }
-        }
-        console.line(serde_json::to_string(
-            &registry.add(&self.hostname, self.site.as_deref())?,
-        )?);
+        let result = self.register(&Vhosts::for_operator()?, None)?;
+        console.line(serde_json::to_string(&result)?);
         Ok(())
     }
 }
@@ -111,6 +122,7 @@ impl VhostAdd {
 #[derive(clap::Parser)]
 #[command(name = "vhost:bind")]
 struct VhostBind {
+    /// Parked DNS name, for example shop.test.
     hostname: String,
     #[arg(long)]
     site: String,
@@ -120,7 +132,7 @@ struct VhostBind {
 impl VhostBind {
     async fn handle(self, console: &mut Console) -> laravel::Result<()> {
         let result = Vhosts::for_operator()?
-            .bind(&self.hostname, &self.site)
+            .bind(&self.hostname, &self.site, port("APERTURE_ADMIN_PORT")?)
             .await?;
         console.line(serde_json::to_string(&result)?);
         Ok(())
@@ -151,10 +163,52 @@ impl DatabasePing {
     }
 }
 
-async fn serve(app: Application) -> Result<(), Box<dyn Error>> {
-    let stream_port = port("APERTURE_STREAM_PORT")?;
-    let admin_port = port("APERTURE_ADMIN_PORT")?;
-    let balancer = balancer::Balancer::from_env().map_err(|error| error.to_string())?;
+async fn start(app: Application, command: Option<cli::Serve>) -> Result<(), Box<dyn Error>> {
+    let interactive = command.is_some();
+    let options = command.unwrap_or_default();
+    if let Some(root) = options.directory.as_ref().or(options.laravel.as_ref()) {
+        for name in [
+            "APERTURE_BALANCER_CONFIG",
+            "APERTURE_VHOST_DIR",
+            "APERTURE_TRUSTED_PROXY",
+            "APERTURE_WORKER_CONTROL_DIR",
+            "APERTURE_STREAM_BIND",
+            "APERTURE_CERTBOT_LIVE_DIR",
+        ] {
+            if env::var_os(name).is_some() {
+                return Err(format!("Unset {name} before starting a local preview.").into());
+            }
+        }
+        if options.laravel.is_some() && env::var_os("APERTURE_TLS_CERT").is_some() {
+            return Err(
+                "Unset APERTURE_TLS_CERT and APERTURE_TLS_KEY for a local Laravel preview.".into(),
+            );
+        }
+        let mut preview = preview::Preview::start(root, options.laravel.is_some()).await?;
+        let gateway = serve(app, &options, true, preview.pool.clone());
+        return preview.supervise(gateway).await;
+    }
+    let pool = balancer::Balancer::configured(options.config.clone())
+        .map_err(|error| error.to_string())?;
+    serve(app, &options, interactive, pool).await
+}
+
+async fn serve(
+    app: Application,
+    options: &cli::Serve,
+    interactive: bool,
+    balancer: Arc<balancer::Balancer>,
+) -> Result<(), Box<dyn Error>> {
+    let stream_port = cli::port(
+        options.port,
+        "APERTURE_STREAM_PORT",
+        if interactive { 8080 } else { 0 },
+    )?;
+    let admin_port = cli::port(
+        options.admin_port,
+        "APERTURE_ADMIN_PORT",
+        if interactive { 8081 } else { 0 },
+    )?;
     let worker_control = balancer::worker::Control::open(&balancer)?;
     let routing_watch = balancer::reload::Watch::open(&balancer, worker_control.as_ref())?;
     let loopback = IpAddr::V4(Ipv4Addr::LOCALHOST);
@@ -165,8 +219,8 @@ async fn serve(app: Application) -> Result<(), Box<dyn Error>> {
         Err(VarError::NotPresent) => loopback,
         Err(VarError::NotUnicode(_)) => return Err("invalid APERTURE_STREAM_BIND".into()),
     };
-    let registry = Vhosts::from_env()?;
-    let key = transport::configured_key()?;
+    let registry = cli::registry(options.registry.as_deref())?;
+    let key = cli::key(options)?;
     let certbot = certbot::Certbot::from_env(registry.as_ref(), key.clone())?;
     let tls = key
         .map(|key| TlsConfig::with_resolver(Arc::new(rustls::sign::SingleCertAndKey::from(key))))
@@ -180,8 +234,11 @@ async fn serve(app: Application) -> Result<(), Box<dyn Error>> {
         stream_port,
         managed_tls.as_ref().or(tls.as_ref()),
     )
-    .await?;
-    let admin_listener = Listener::bind(loopback, admin_port, tls.as_ref()).await?;
+    .await
+    .map_err(|e| binding_error(e, stream_port, "--port", interactive))?;
+    let admin_listener = Listener::bind(loopback, admin_port, tls.as_ref())
+        .await
+        .map_err(|e| binding_error(e, admin_port, "--admin-port", interactive))?;
 
     let acme = match (&certbot, &registry) {
         (Some(certs), Some(registry)) => {
@@ -223,7 +280,13 @@ async fn serve(app: Application) -> Result<(), Box<dyn Error>> {
         }
         Router::new()
     } else {
-        Router::new().route(STREAM_PATH, post(stream_fixture))
+        let router = Router::new().route(STREAM_PATH, post(stream_fixture));
+        if interactive && balancer.is_standalone() && stream_ip.is_loopback() && registry.is_none()
+        {
+            router.route("/", laravel::axum::routing::get(cli::welcome))
+        } else {
+            router
+        }
     };
     app.boot().await.map_err(|error| {
         io::Error::other(format!("Laravel administration boot failed: {error}"))
@@ -253,8 +316,14 @@ async fn serve(app: Application) -> Result<(), Box<dyn Error>> {
     let (stop, shutdown) = watch::channel(());
     balancer.monitor(shutdown.clone());
 
-    println!("stream {}", stream_listener.url()?);
-    println!("admin {}", admin_listener.url()?);
+    if interactive {
+        println!("Site     {}", stream_listener.url()?);
+        println!("Status   {}/server-status", admin_listener.url()?);
+        println!("Press Ctrl+C to stop.");
+    } else {
+        println!("stream {}", stream_listener.url()?);
+        println!("admin {}", admin_listener.url()?);
+    }
     if let Some((listener, _)) = &acme {
         println!("acme {}", listener.url()?);
     }
@@ -291,6 +360,22 @@ async fn serve(app: Application) -> Result<(), Box<dyn Error>> {
         },
     )?;
     Ok(())
+}
+
+fn binding_error(
+    error: Box<dyn Error>,
+    port: u16,
+    flag: &str,
+    interactive: bool,
+) -> Box<dyn Error> {
+    if interactive
+        && error
+            .downcast_ref::<io::Error>()
+            .is_some_and(|e| e.kind() == io::ErrorKind::AddrInUse)
+    {
+        return format!("Port {port} is in use. Try {flag} 0 to pick an available port.").into();
+    }
+    error
 }
 
 fn port(name: &str) -> io::Result<u16> {

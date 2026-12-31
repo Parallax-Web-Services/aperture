@@ -84,16 +84,16 @@ install -d -m 700 "$APERTURE_WORKER_CONTROL_DIR"
 The gateway takes an exclusive lock on the directory, restores each configured worker's admission revision and listens on a private Unix socket. Run the following under the same operating-system account. Use the backend name from the pool configuration.
 
 ```sh
-target/debug/aperture worker status alpha
-target/debug/aperture worker drain alpha --timeout 15
+aperture worker status alpha
+aperture worker drain alpha --timeout 15
 ```
 
-A new drain normally requires another eligible backend belonging to the same site. The site watcher uses `drain --allow-excluded` to prepare an already excluded, idle slot on cold start. Draining a serving worker still requires an available peer. Operators can add `--expect-site SITE` and `--expect-address ADDRESS` to any worker command to require a matching assignment. The gateway closes admission under the same lock used to assign requests. Server status shows `draining` while previously assigned requests are active and `drained` when their responses finish or the clients disconnect. A successful drain prints JSON including `routing: "drained"`, `active: 0` and the worker's `revision`. The gateway persists the hold across restart.
+A new drain normally requires another eligible backend belonging to the same site. The site watcher uses `drain --allow-excluded` to prepare an already excluded, idle slot on cold start. Draining a serving worker still requires an available peer. Operators can add `--expect-site SITE` and `--expect-address ADDRESS` to any worker command to require a matching assignment. The gateway closes admission under the same lock used to assign requests. Server status shows `draining` while previously assigned requests are active and `drained` when their responses finish or the clients disconnect. A successful drain reports the drained state, zero active requests and the worker revision. Piped output retains the JSON fields `routing`, `active` and `revision`. The gateway persists the hold across restart.
 
 After a successful drain, stop the old process and start its replacement at the configured address or Unix socket. Pass the returned revision to resume. For example, if the drain returned revision 1, run the following command.
 
 ```sh
-target/debug/aperture worker resume alpha --revision 1 --timeout 30
+aperture worker resume alpha --revision 1 --timeout 30
 ```
 
 The replacement needs a successful probe started after resume and valid configured membership before serving. The resume command reports success once it observes admission. Each command waits 15 seconds by default and accepts `--timeout` from 1 to 120 seconds. A timeout returns a failure status. A draining worker stays excluded, and a resumed worker can become eligible later. Check `worker status` after a timeout or lost reply. Repeating a transition with its original revision is idempotent. A stale revision cannot reopen a later drain.

@@ -31,10 +31,19 @@ Resolve `aperture::database::DatabaseManager` through Laravel Rust's service con
 
 The standard build includes Valkey, YugabyteDB, and Aerospike. For a configuration containing `foundationdb`, install libclang for the build and Apple's FoundationDB 7.4.8 client package for linking and runtime. The Rust binding includes the 7.4 API headers and manages one client network thread per process. A build missing the feature rejects an active FoundationDB configuration at startup. [FoundationDB client packages](https://github.com/apple/foundationdb/releases/tag/7.4.8)
 
+Use the [installed CLI](cli.md) to check the default connection or a named connection.
+
+```sh
+aperture db:ping
+aperture db:ping ledger
+```
+
+For FoundationDB only, build the optional driver from the repository root. Run these probes in the same shell so they use your new executable.
+
 ```sh
 cargo build --locked --features foundationdb
-./target/debug/aperture db:ping
-./target/debug/aperture db:ping ledger
+export PATH="$PWD/target/debug:$PATH"
+aperture db:ping
 ```
 
 `db:ping` performs a live read-only probe and exits nonzero on failure. The existing HTTP `/healthz` endpoint reports Laravel's boot state, so a database probe does not sit on the streaming request path. Database connections are supplied by the operator and stay outside public request handling.

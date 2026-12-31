@@ -2,6 +2,16 @@
 
 Aperture is the public web server. It sends each request for the PHP site to its own PHP-FPM sandbox over a private Unix socket. The proof also starts an independent Apache listener that calls the same Laravel front controller through `mod_proxy_fcgi`. Comparing these two paths keeps the application, release and PHP runtime identical. [Demo runner](../demo/php/run.py) · [Laravel fixture](../demo/php/laravel/bootstrap/app.php) · [Apache FastCGI module](https://httpd.apache.org/docs/2.4/mod/mod_proxy_fcgi.html)
 
+## Preview a local project
+
+In a configured Zefram project, use `./aperture serve`. For another trusted Laravel project with a working `/up` endpoint, run the [CLI](cli.md) from the project root.
+
+```sh
+aperture serve --laravel .
+```
+
+This preview runs PHP as your user. The isolated PHP-FPM deployment follows below.
+
 ## Run the proof
 
 The reference host is x86-64 Linux under WSL2 with unprivileged user namespaces, Ubuntu Apache 2.4.52, PHP-FPM 8.5.8 at `/usr/sbin/php-fpm8.5`, Composer, Python 3, and the repository's Rust toolchain. The PHP launcher loads `ctype`, `dom`, `fileinfo`, `iconv`, `mbstring`, and `tokenizer` from the PHP 8.5 module directory. The fixture pins Laravel 13.44.1 and its Composer dependencies. [Composer lockfile](../demo/php/laravel/composer.lock) · [Laravel release](https://github.com/laravel/framework/releases/tag/v13.44.1)
@@ -55,7 +65,7 @@ Create an operator-owned directory with mode 0700 for the socket. Start the laun
 
 ```sh
 site_run_dir=$(mktemp -d)
-target/debug/aperture-php demo/php/laravel --socket "$site_run_dir/site.sock"
+aperture-php demo/php/laravel --socket "$site_run_dir/site.sock"
 ```
 
 In the gateway's `APERTURE_BALANCER_CONFIG`, set `php_fpm_socket` to the full socket path. The following example assumes the operator created `/run/aperture/shop/` for this instance. Configure the corresponding site ID in the virtual host registry. [Configure a pool](load-balancing.md#configure-a-pool) · [Virtual hosts](virtual-hosts.md)

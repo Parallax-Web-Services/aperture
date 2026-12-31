@@ -13,10 +13,10 @@ cargo build --locked
 python3 tests/streaming.py -v
 ```
 
-To run the executable manually, choose two available ports.
+To try the streaming endpoint, start the [CLI](cli.md) and use a second terminal for the two requests.
 
 ```sh
-APERTURE_STREAM_PORT=18080 APERTURE_ADMIN_PORT=18081 cargo run --locked
+aperture serve --port 18080 --admin-port 18081
 ```
 
 ```sh
@@ -24,15 +24,14 @@ curl --noproxy '*' --data-binary 'name=++%20&_method=DELETE' http://127.0.0.1:18
 curl --noproxy '*' http://127.0.0.1:18081/healthz
 ```
 
-Both listeners default to IPv4 loopback. Set `APERTURE_STREAM_BIND` to change the data listener's IP address. Administration stays on loopback. An unset port or a port of `0` selects an ephemeral port. Startup prints both addresses after Laravel boots. Cleartext listeners accept HTTP/1.1 and HTTP/2 with prior knowledge. Use an HTTP/2-enabled curl with `--http2-prior-knowledge` for a cleartext HTTP/2 request.
+Both listeners default to IPv4 loopback. Set `APERTURE_STREAM_BIND` to change the data listener's IP address. Administration stays on loopback. With `aperture serve`, the default ports are 8080 and 8081. Use `0` to select a free port. A service started without a command uses ephemeral ports unless configured. Startup prints both addresses after Laravel boots. Cleartext listeners accept HTTP/1.1 and HTTP/2 with prior knowledge. Use an HTTP/2-enabled curl with `--http2-prior-knowledge` for a cleartext HTTP/2 request.
 
 ## Enable HTTPS and HTTP/3
 
 Set `APERTURE_TLS_CERT` to a PEM file containing the leaf certificate followed by any intermediate certificates. Set `APERTURE_TLS_KEY` to its unencrypted PEM private key. The certificate applies to both listeners and must cover the hostname or IP address that clients use. In HTTPS mode, each listener binds TCP and UDP on the same port.
 
 ```sh
-APERTURE_TLS_CERT=/path/to/fullchain.pem APERTURE_TLS_KEY=/path/to/privkey.pem \
-  APERTURE_STREAM_PORT=18080 APERTURE_ADMIN_PORT=18081 cargo run --locked
+aperture serve --cert fullchain.pem --key privkey.pem --port 18080 --admin-port 18081
 ```
 
 | Protocol | Transport and selection |

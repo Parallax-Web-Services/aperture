@@ -55,9 +55,7 @@ async fn ready(
         .into_response()
 }
 
-/// Consult the same live observations that admit requests, on the gateway's loopback admin listener.
-pub async fn check(registry: &Vhosts, site: &str) -> Result<(), Failure> {
-    let port = crate::port("APERTURE_ADMIN_PORT")?;
+fn admin(port: u16) -> Result<Target, Failure> {
     if port == 0 {
         return Err("set APERTURE_ADMIN_PORT to the running gateway's administration port".into());
     }
@@ -80,7 +78,32 @@ pub async fn check(registry: &Vhosts, site: &str) -> Result<(), Failure> {
         }
         None => None,
     };
-    let target = Target::loopback_admin(port, tls)?;
+    Target::loopback_admin(port, tls)
+}
+
+pub async fn status(port: u16) -> Result<String, Failure> {
+    use http_body_util::{BodyExt, Limited};
+    let request = Request::get("/server-status?auto").body(Body::empty())?;
+    let response = admin(port)?.send(request).await?;
+    if response.status() != StatusCode::OK {
+        return Err(format!("Status request returned {}", response.status()).into());
+    }
+    let report = tokio::time::timeout(
+        super::upstream::IO_TIMEOUT,
+        Limited::new(response.into_body(), 65536).collect(),
+    )
+    .await??
+    .to_bytes();
+    let text = String::from_utf8(report.to_vec())?;
+    if !text.starts_with("Uptime: ") || text.chars().any(|c| c.is_control() && c != '\n') {
+        return Err("Unexpected status response".into());
+    }
+    Ok(text)
+}
+
+/// Consult the same live observations that admit requests, on the gateway's loopback admin listener.
+pub async fn check(registry: &Vhosts, site: &str, port: u16) -> Result<(), Failure> {
+    let target = admin(port)?;
     let request = Request::head(format!("{PREFIX}/{site}/ready")).body(Body::empty())?;
     let response = target
         .send(request)

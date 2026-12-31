@@ -8,6 +8,26 @@ Aperture is both **Parallax's distributed web server** and **one Laravel Rust ap
 
 The first hosting milestone pairs Aperture with Parallax Control Panel (PCP), the cPanel replacement. The goal is for an operator to import a WordPress site through PCP and restore its database and uploads after the owner publishes an update. Aperture must keep a neighboring site online throughout. The current WordPress demo uses an Apache origin and disposable storage. [Panel integration and open requirements](docs/integration-contracts.md#parallax-control-panel) · [Shared-hosting milestone](docs/implementation-plan.md#first-shared-hosting-milestone) · [Current WordPress demo](docs/wordpress-magento.md)
 
+## Run locally
+
+With Zefram, run `./aperture serve` from a configured project. The [Aperture CLI](docs/cli.md) also ships with Parallax CLI as `vendor/bin/aperture`.
+
+For a standalone install on Linux x86-64 or WSL, run the installer once.
+
+```sh
+curl -fsSL https://aperture.parallax.link/install | sh
+```
+
+Start the welcome page.
+
+```sh
+aperture serve
+```
+
+Open the printed **Site** URL. Press **Ctrl+C** to stop. To serve your own site, use `aperture serve public` for a static folder or `aperture serve --laravel .` in a trusted Laravel project. Run `aperture status` from another terminal to inspect requests and workers.
+
+[Installation and command guide](docs/cli.md) · [Enable HTTPS and HTTP/3](docs/m0-streaming.md#enable-https-and-http3) · [Run the integration tests](docs/m0-streaming.md#transport-verification)
+
 ## Current status
 
 Aperture serves HTTP/1.1, HTTP/2 and HTTP/3 over QUIC. Its data listener streams requests to configured backends or runs a local upload fixture. Its separate loopback administration listener serves Laravel's health endpoint and an Apache-style server status page. [Transport evidence and limits](docs/m0-streaming.md)
@@ -61,23 +81,6 @@ Applications can select a default or request a connection by name. FoundationDB 
 In Parallax’s distributed private cloud, Nebula orchestrates placement across the fleet and Nucleus is the execution engine on each device. The proposed HA topology keeps essential services on three trusted nodes and uses eligible phones and laptops for bursts. [Trusted core and burst capacity](docs/trusted-core-and-burst.md)
 
 Broader PHP application support, Apache and Nginx compatibility, multi-host availability, storage qualification, and first-party video remain on the [implementation plan](docs/implementation-plan.md).
-
-## Run locally
-
-On Linux with Rustup and a native C toolchain, start the fixture from the repository root. This example uses cleartext with `APERTURE_TLS_CERT` and `APERTURE_TLS_KEY` unset.
-
-```sh
-APERTURE_STREAM_PORT=18080 APERTURE_ADMIN_PORT=18081 cargo run --locked
-```
-
-In another terminal, send a payload to the streaming fixture and check Laravel's boot status.
-
-```sh
-curl --noproxy '*' --data-binary 'hello Aperture' http://127.0.0.1:18080/_aperture/stream
-curl --noproxy '*' http://127.0.0.1:18081/healthz
-```
-
-The streaming fixture echoes the payload. The health endpoint returns HTTP 200 after Laravel boots. [Enable HTTPS and HTTP/3](docs/m0-streaming.md#enable-https-and-http3) · [Run the integration tests](docs/m0-streaming.md#transport-verification)
 
 ## Target workloads
 

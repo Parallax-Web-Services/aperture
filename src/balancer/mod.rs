@@ -458,10 +458,38 @@ impl Routing {
 }
 
 impl Balancer {
-    pub fn from_env() -> Result<Arc<Self>, Failure> {
-        let path = std::env::var_os("APERTURE_BALANCER_CONFIG").map(PathBuf::from);
+    pub fn is_standalone(&self) -> bool {
+        self.lock().routes.backends.is_empty()
+    }
+
+    pub fn configured(file: Option<PathBuf>) -> Result<Arc<Self>, Failure> {
+        let path = file.or_else(|| std::env::var_os("APERTURE_BALANCER_CONFIG").map(PathBuf::from));
         let bytes = path.as_deref().map(reload::read_file).transpose()?;
-        let routes = Arc::new(Routing::parse(bytes)?);
+        Self::new(path, Routing::parse(bytes)?)
+    }
+
+    pub async fn preview(address: std::net::SocketAddrV4, laravel: bool) -> Result<Arc<Self>, Failure> {
+        let (name, path) = if laravel { ("laravel", "/up") } else { ("static", "/index.html") };
+        let config = serde_json::json!({
+            "mode": "round_robin",
+            "backends": [{"name": name, "address": address, "health_path": path}]
+        });
+        let mut routes = Routing::parse(Some(serde_json::to_vec(&config)?.into()))?;
+        let backend = &mut routes.backends[0];
+        // The loopback-only preview checks Host before forwarding the public port.
+        if laravel {
+            backend.application_host = Some(HeaderValue::from_static("127.0.0.1"));
+        }
+        if !backend.target.ready(&backend.probe, backend.application_host.clone()).await {
+            return Err(format!("The {name} site did not pass its {path} check. Check the project setup and logs.").into());
+        }
+        let pool = Self::new(None, routes)?;
+        pool.lock().servers.get_mut(name).unwrap().checked = Some((Instant::now(), true));
+        Ok(pool)
+    }
+
+    fn new(path: Option<PathBuf>, routes: Routing) -> Result<Arc<Self>, Failure> {
+        let routes = Arc::new(routes);
         let servers = routes
             .backends
             .iter()
@@ -512,7 +540,7 @@ impl Balancer {
         admin: Router,
         registry: Option<&crate::vhost::Vhosts>,
     ) -> (Router, Router) {
-        let stream = if self.config_path.is_none() {
+        let stream = if self.is_standalone() {
             stream
         } else {
             stream.merge(
@@ -541,7 +569,7 @@ impl Balancer {
     }
 
     pub fn monitor(self: &Arc<Self>, mut shutdown: watch::Receiver<()>) {
-        if self.config_path.is_none() {
+        if self.is_standalone() {
             return;
         }
         let pool = self.clone();
@@ -802,6 +830,9 @@ impl Drop for Dispatch {
 }
 
 async fn proxy(State(pool): State<Arc<Balancer>>, request: Request) -> Response {
+    if pool.config_path.is_none() && !status::loopback_authority(&request) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     proxy_request(pool, request, None).await
 }
 

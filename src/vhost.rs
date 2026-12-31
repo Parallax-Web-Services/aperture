@@ -43,6 +43,15 @@ pub struct Registration {
     certbot_webroot: PathBuf,
 }
 
+impl std::fmt::Display for Registration {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.site {
+            Some(site) => write!(f, "{} routes to {site}.", self.hostname),
+            None => write!(f, "{} is parked.", self.hostname),
+        }
+    }
+}
+
 pub fn valid_site(site: &str) -> bool {
     (1..=64).contains(&site.len())
         && site
@@ -81,6 +90,10 @@ impl Vhosts {
         let Some(path) = std::env::var_os("APERTURE_VHOST_DIR").map(PathBuf::from) else {
             return Ok(None);
         };
+        Self::open(path).map(Some)
+    }
+
+    pub fn open(path: PathBuf) -> io::Result<Self> {
         if !path.is_absolute() {
             return Err(io::Error::other(
                 "APERTURE_VHOST_DIR must be an absolute directory",
@@ -94,10 +107,10 @@ impl Vhosts {
                 "APERTURE_VHOST_DIR must not be world-writable",
             ));
         }
-        Ok(Some(Self {
+        Ok(Self {
             path,
             directory: Arc::new(directory),
-        }))
+        })
     }
 
     pub fn open_host(&self, name: &str) -> rustix::io::Result<File> {
@@ -148,7 +161,7 @@ impl Vhosts {
         })
     }
 
-    pub async fn bind(&self, input: &str, site: &str) -> io::Result<Registration> {
+    pub async fn bind(&self, input: &str, site: &str, port: u16) -> io::Result<Registration> {
         let name = hostname(input)
             .ok_or_else(|| io::Error::other("expected an exact ASCII DNS hostname"))?;
         if !valid_site(site) {
@@ -172,7 +185,7 @@ impl Vhosts {
                     .tempfile_in(&self.path)?;
                 staged.write_all(site.as_bytes())?;
                 staged.as_file().sync_all()?;
-                balancer::readiness::check(self, site)
+                balancer::readiness::check(self, site, port)
                     .await
                     .map_err(io::Error::other)?;
                 // Publish only the missing marker. The host directory is also Certbot's webroot.

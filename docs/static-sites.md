@@ -6,11 +6,20 @@ Aperture's gateway accepts the public request and selects a healthy backend. The
 
 Use Linux with working unprivileged user namespaces, Bubblewrap with `--ro-bind-fd`, and kernel support for `openat2`. The qualified host used WSL2, Ubuntu 22.04, Linux 6.18.33.2, glibc's `ldd`, and Bubblewrap 0.6.1. The worker reports its listener only after checking its read-only mount and kernel file-resolution controls.
 
-Build from the repository root. Pass the public directory of an existing static release containing an `index.html`.
+With the [CLI installed](cli.md), run one command from your project. Point it at the public directory containing `index.html`.
 
 ```sh
-cargo build --locked
-./target/debug/aperture-static ./public --port 9011
+aperture serve public
+```
+
+Open the printed Site URL. Aperture starts the sandbox and gateway together. Press Ctrl+C to stop both.
+
+## Configure a separate worker
+
+To manage the worker and gateway independently, start the worker first.
+
+```sh
+aperture-static public --port 9011
 ```
 
 Save the following as `pool.json`. The probe fetches the release's real index. For an asset-only origin, select a published asset as the health path.
@@ -27,12 +36,12 @@ Save the following as `pool.json`. The probe fetches the release's real index. F
 Start the gateway in another terminal. Once the probe succeeds, open the data URL on port 18080. The administration page on port 18081 identifies the worker that returned the response. [Load balancing](load-balancing.md) · [Enable HTTPS and HTTP/3](m0-streaming.md#enable-https-and-http3)
 
 ```sh
-APERTURE_BALANCER_CONFIG=./pool.json APERTURE_STREAM_PORT=18080 APERTURE_ADMIN_PORT=18081 ./target/debug/aperture
+aperture serve --config pool.json --port 18080 --admin-port 18081
 ```
 
 ```sh
 curl --noproxy '*' -i http://127.0.0.1:18080/
-curl --noproxy '*' 'http://127.0.0.1:18081/server-status?auto'
+aperture status --admin-port 18081
 ```
 
 The example uses the default pool for one site. To serve multiple sites on the same listener, give each backend a `site` and register its hostname. Requests for that hostname can then select only workers assigned to the site. The integration test routes two hostnames to different document roots and checks that a page published by one site returns 404 on the other. [Configure a managed virtual host](virtual-hosts.md#route-to-a-site)

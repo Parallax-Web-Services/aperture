@@ -4,23 +4,20 @@ Aperture can park an exact DNS hostname or route it to the eligible backends of 
 
 ## Try a parked host
 
-From the repository root, start a disposable gateway on loopback.
+Use a dedicated registry outside your published files. The [CLI](cli.md) creates the directory on first registration.
 
 ```sh
-cargo build --locked
-export APERTURE_BIN="$PWD/target/debug/aperture"
-export APERTURE_VHOST_DIR="$(mktemp -d)"
-"$APERTURE_BIN" vhost:add shop.example.test
-APERTURE_STREAM_PORT=18080 APERTURE_ADMIN_PORT=18081 "$APERTURE_BIN"
+aperture vhost add shop.example.test --registry hosts
+aperture serve --registry hosts
 ```
 
 In a second terminal, send the hostname directly to the listener.
 
 ```sh
-curl --noproxy '*' --resolve shop.example.test:18080:127.0.0.1 http://shop.example.test:18080/
+curl --noproxy '*' --resolve shop.example.test:8080:127.0.0.1 http://shop.example.test:8080/
 ```
 
-The response is `Aperture vhost shop.example.test is parked.` The registration result includes the canonical hostname, site, Certbot webroot and a `created` flag. Repeating the same binding returns `created: false`. A conflicting binding fails and leaves the original active. Hostnames are ASCII DNS names, compared case-insensitively with one optional trailing dot.
+The response is `Aperture vhost shop.example.test is parked.` The CLI confirms that the hostname is parked. The low-level `vhost:add` JSON result includes the canonical hostname, site, Certbot webroot and a `created` flag. Repeating the same binding returns `created: false`. A conflicting binding fails and leaves the original active. Hostnames are ASCII DNS names, compared case-insensitively with one optional trailing dot.
 
 For a persistent installation, set `APERTURE_VHOST_DIR` to a dedicated absolute directory on a local Linux filesystem supporting atomic no-replace rename. Give the operator write access, the gateway read and search access, and Certbot write access to its webroots. Keep these paths outside tenant filesystems. The administration listener exposes no vhost mutation endpoint.
 
@@ -37,32 +34,35 @@ Add a `site` field to each backend belonging to that site in the [balancer confi
 }
 ```
 
-Point `APERTURE_BALANCER_CONFIG` at this file in both the gateway and operator environments. Register a new hostname for the site.
+Save this as `pool.json`. Stop the earlier gateway, register a new hostname and start with the pool.
 
 ```sh
-"$APERTURE_BIN" vhost:add store.example.test --site shop
+aperture vhost add store.example.test --site shop --config pool.json --registry hosts
+aperture serve --config pool.json --registry hosts
 ```
 
 Registration checks that the site is declared. Runtime selection checks health, capacity and the configured membership policy on each request. Backends tagged with a site are exclusive to that site's hostnames. If every eligible backend for the site is unavailable, Aperture returns HTTP 503. Untagged backends continue serving the default pool. Provisioning site workers and their sandboxes is a separate lifecycle operation.
 
 ## Activate a parked host
 
-Once the `shop` worker is ready on that gateway, bind the parked hostname from the operator environment. Use the same registry directory and the actual port from the gateway's `admin` startup line.
+Once the `shop` worker is ready on that gateway, bind the parked hostname from the operator environment. Use the same registry directory. If you changed the status port, pass it with `--admin-port`.
 
 ```sh
-export APERTURE_ADMIN_PORT=18081
-"$APERTURE_BIN" vhost:bind shop.example.test --site shop
+aperture vhost bind shop.example.test --site shop --registry hosts
 ```
 
 The operator checks the gateway's loopback administration listener. The gateway identifies its open registry directory and checks that at least one backend for the site passes its health, membership and capacity checks. An undeclared or unavailable site, an unreachable listener, or a different registry leaves the hostname parked. When administration uses TLS, set `APERTURE_ADMIN_CA_FILE` to the PEM trust anchor and `APERTURE_ADMIN_TLS_NAME` to the certificate's DNS name (default `localhost`). The connection always goes to `127.0.0.1`.
 
-A successful bind returns `bound: true`. The next request uses the site's pool. The hostname keeps its Certbot webroot, outstanding HTTP-01 challenges and serving certificate. Repeating the same bind returns `bound: false`, including after a lost response. A different site cannot claim an existing binding. Eligibility is checked again for each request, so a later worker outage can still produce HTTP 503.
+The low-level `vhost:bind` command returns `bound: true`. The next request uses the site's pool. The hostname keeps its Certbot webroot, outstanding HTTP-01 challenges and serving certificate. Repeating the same bind returns `bound: false`, including after a lost response. A different site cannot claim an existing binding. Eligibility is checked again for each request, so a later worker outage can still produce HTTP 503.
 
 ## ZhQL and MCP
 
 Install the operator dependencies in a Python virtual environment. The ZhQL source pin requires read access to the Parallax repository. The tested Python version is 3.13.
 
 ```sh
+export APERTURE_BIN="$(command -v aperture)"
+export APERTURE_VHOST_DIR="$PWD/hosts"
+export APERTURE_ADMIN_PORT=8081
 python3 -m venv /tmp/aperture-operator
 /tmp/aperture-operator/bin/python -m pip install -r tools/requirements-vhosts.txt
 /tmp/aperture-operator/bin/python tools/vhosts.py zhql 'add vhost hello.example.test'
@@ -81,7 +81,7 @@ Configure an MCP client to launch the adapter over stdio. Substitute your checko
       "command": "/tmp/aperture-operator/bin/python",
       "args": ["/absolute/path/to/aperture/tools/vhosts.py", "mcp"],
       "env": {
-        "APERTURE_BIN": "/absolute/path/to/aperture/target/debug/aperture",
+        "APERTURE_BIN": "/absolute/path/to/.local/bin/aperture",
         "APERTURE_VHOST_DIR": "/absolute/path/to/vhosts",
         "APERTURE_BALANCER_CONFIG": "/absolute/path/to/pool.json",
         "APERTURE_ADMIN_PORT": "18081"

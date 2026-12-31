@@ -1,3 +1,4 @@
+use std::io::IsTerminal;
 use std::{env, io, path::PathBuf, time::Duration};
 
 use laravel::console::{Console, clap};
@@ -121,7 +122,14 @@ impl WorkerCommand {
                 status = call(Operation::Status).await?;
             }
         }
-        console.line(serde_json::to_string(&status)?);
+        if io::stdout().is_terminal() {
+            console.line(format!(
+                "{} is {} · {} active · revision {}",
+                status.worker, status.routing, status.active, status.revision
+            ));
+        } else {
+            console.line(serde_json::to_string(&status)?);
+        }
         Ok(())
     }
 }
