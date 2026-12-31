@@ -67,3 +67,11 @@ Set the relevant global environment ceilings at least as high as the requested o
 The idle clock starts at dispatch. Nonempty upload data, response headers, nonempty response data and WebSocket traffic in either direction count as progress. Each request also retains its absolute lifetime. A busy WebSocket can exceed one idle interval and still reaches its hard deadline. For a streamed body, an independent timer closes the upstream and releases its worker slot even when a slow client stops reading. The client sees 504 before response headers or a truncated stream after headers. An ambiguous write receives one upstream attempt. PHP-FPM retains its own runtime limits.
 
 Idle policy applies to routed requests across HTTP and FastCGI and to HTTP/1.1 WebSocket tunnels. TLS handshakes, client header reads, aggregate admission and HTTP/2/3 stream caps are listener-level settings. Independent per-site connection quotas remain open. [Loopback regression cases](../tests/routing_reload.py)
+
+## Private ingress behind one proxy
+
+Set `APERTURE_TRUSTED_PROXY` to a single IP address only on a listener dedicated to a known proxy. Configure `APERTURE_VHOST_DIR`, named application backends and an explicit registry. Restrict the data port to that proxy and the administration port to the operator. On a shared host, also restrict loopback connections by process identity. A loopback IP alone does not identify the calling tenant.
+
+The proxy must overwrite `X-Forwarded-For` with one observed client IP. A different peer receives 403. Duplicate fields, lists, invalid addresses and a missing address from a remote proxy receive 400. A local health probe without this field retains its loopback address. Named HTTP origins with `application_host` receive the normalized address. Each hop derives the scheme from its own transport. Use HTTPS to a TLS-dependent origin.
+
+With this setting the data listener omits the upload fixture, identifies gateway responses with `Server: Aperture` and writes method, status and time to response headers to stdout. Access records omit URLs and cookies. The private status page can contain request paths. The default listener continues to discard untrusted forwarding fields.

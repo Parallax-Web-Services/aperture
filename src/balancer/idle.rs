@@ -231,8 +231,8 @@ impl HttpBody for ResponseBody {
                 state.waker = Some(cx.waker().clone());
                 return frame;
             }
-            Poll::Ready(Some(Ok(frame))) => {
-                if let Some(data) = frame.data_ref().filter(|data| !data.is_empty()) {
+            Poll::Ready(Some(Ok(chunk))) => {
+                if let Some(data) = chunk.data_ref().filter(|data| !data.is_empty()) {
                     self.deadline.progress();
                     dispatch.bytes += data.len() as u64;
                 }

@@ -1,5 +1,6 @@
 mod balancer;
 mod certbot;
+mod ingress;
 mod limits;
 mod transport;
 mod vhost;
@@ -204,7 +205,19 @@ async fn serve(app: Application) -> Result<(), Box<dyn Error>> {
         }
         _ => None,
     };
-    let stream = Router::new().route(STREAM_PATH, post(stream_fixture));
+    let trusted_proxy = match env::var("APERTURE_TRUSTED_PROXY") {
+        Ok(value) => Some(value.parse::<IpAddr>()?),
+        Err(VarError::NotPresent) => None,
+        Err(error) => return Err(error.into()),
+    };
+    let stream = if trusted_proxy.is_some() {
+        if registry.is_none() {
+            return Err("private ingress requires APERTURE_VHOST_DIR".into());
+        }
+        Router::new()
+    } else {
+        Router::new().route(STREAM_PATH, post(stream_fixture))
+    };
     app.boot().await.map_err(|error| {
         io::Error::other(format!("Laravel administration boot failed: {error}"))
     })?;
@@ -212,6 +225,10 @@ async fn serve(app: Application) -> Result<(), Box<dyn Error>> {
         .route(HEALTH_PATH, get_service(app.into_router().into_service()))
         .route_layer(laravel::axum::middleware::from_fn(aperture::pages::health));
     let (stream, admin) = balancer.routes(stream, admin, registry.as_ref());
+    let stream = match trusted_proxy {
+        Some(peer) => ingress::mount(stream, peer),
+        None => stream,
+    };
     let admin = match &registry {
         Some(hosts) => admin.merge(balancer::readiness::route(balancer.clone(), hosts)?),
         None => admin,

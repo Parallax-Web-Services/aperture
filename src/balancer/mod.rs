@@ -24,7 +24,7 @@ use laravel::axum::{
     Router,
     body::Body,
     extract::{Request, State},
-    http::{HeaderName, HeaderValue, Method, StatusCode, Uri, Version, header},
+    http::{HeaderName, HeaderValue, StatusCode, Uri, Version, header},
     response::{IntoResponse, Response},
     routing::get,
 };
