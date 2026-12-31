@@ -24,7 +24,7 @@ The [installer](https://aperture.parallax.link/install) verifies the archive’s
 aperture serve
 ```
 
-Open [the welcome page](http://127.0.0.1:8080/) or [server status](http://127.0.0.1:8081/server-status). A plain `aperture serve` in a clean shell keeps the files in your current directory private. Stop it before starting another example on the same ports.
+Open the **Site** or **Status** URL printed in the terminal. Aperture tries ports 8080 and 8081 first and picks a free port if either is busy. A plain `aperture serve` in a clean shell keeps the files in your current directory private. Stop it before starting another example on the same ports.
 
 ### Parallax CLI
 
@@ -48,7 +48,7 @@ Aperture runs PHP’s development server as your user on a private loopback port
 
 ## Change ports
 
-Change the site port with `--port` or `-p`. Use `--admin-port` for the status page. Port `0` asks the OS to pick a free port.
+Change the site port with `--port` or `-p`. Use `--admin-port` for the status page. Port `0` asks the OS to pick a free port. A port you specify with a flag or environment variable stays fixed. If the status port changes, use the command printed at startup.
 
 ```sh
 aperture serve public --port 9000 --admin-port 9001

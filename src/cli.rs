@@ -86,10 +86,10 @@ pub struct Serve {
     /// Directory containing registered hostnames.
     #[arg(long)]
     pub registry: Option<PathBuf>,
-    /// Site port (default 8080). Use 0 for an available port.
+    /// Site port. Tries 8080 first, then a free port.
     #[arg(short, long)]
     pub port: Option<u16>,
-    /// Local status port (default 8081). Use 0 for an available port.
+    /// Status port. Tries 8081 first, then a free port.
     #[arg(long)]
     pub admin_port: Option<u16>,
     /// PEM certificate chain for HTTPS.

@@ -199,16 +199,6 @@ async fn serve(
     interactive: bool,
     balancer: Arc<balancer::Balancer>,
 ) -> Result<(), Box<dyn Error>> {
-    let stream_port = cli::port(
-        options.port,
-        "APERTURE_STREAM_PORT",
-        if interactive { 8080 } else { 0 },
-    )?;
-    let admin_port = cli::port(
-        options.admin_port,
-        "APERTURE_ADMIN_PORT",
-        if interactive { 8081 } else { 0 },
-    )?;
     let worker_control = balancer::worker::Control::open(&balancer)?;
     let routing_watch = balancer::reload::Watch::open(&balancer, worker_control.as_ref())?;
     let loopback = IpAddr::V4(Ipv4Addr::LOCALHOST);
@@ -229,16 +219,26 @@ async fn serve(
         .as_ref()
         .map(|certs| TlsConfig::with_resolver(certs.clone()))
         .transpose()?;
-    let stream_listener = Listener::bind(
+    let stream_listener = bind_listener(
         stream_ip,
-        stream_port,
         managed_tls.as_ref().or(tls.as_ref()),
+        interactive,
+        options.port,
+        "APERTURE_STREAM_PORT",
+        8080,
+        "--port",
     )
-    .await
-    .map_err(|e| binding_error(e, stream_port, "--port", interactive))?;
-    let admin_listener = Listener::bind(loopback, admin_port, tls.as_ref())
-        .await
-        .map_err(|e| binding_error(e, admin_port, "--admin-port", interactive))?;
+    .await?;
+    let admin_listener = bind_listener(
+        loopback,
+        tls.as_ref(),
+        interactive,
+        options.admin_port,
+        "APERTURE_ADMIN_PORT",
+        8081,
+        "--admin-port",
+    )
+    .await?;
 
     let acme = match (&certbot, &registry) {
         (Some(certs), Some(registry)) => {
@@ -320,6 +320,10 @@ async fn serve(
         println!("Site     {}", stream_listener.url()?);
         println!("Status   {}/server-status", admin_listener.url()?);
         println!("Press Ctrl+C to stop.");
+        let admin_port = admin_listener.local_port()?;
+        if admin_port != 8081 {
+            println!("Check status with aperture status --admin-port {admin_port}");
+        }
     } else {
         println!("stream {}", stream_listener.url()?);
         println!("admin {}", admin_listener.url()?);
@@ -362,20 +366,33 @@ async fn serve(
     Ok(())
 }
 
-fn binding_error(
-    error: Box<dyn Error>,
-    port: u16,
-    flag: &str,
+async fn bind_listener(
+    ip: IpAddr,
+    tls: Option<&TlsConfig>,
     interactive: bool,
-) -> Box<dyn Error> {
-    if interactive
-        && error
+    requested: Option<u16>,
+    variable: &str,
+    preferred: u16,
+    flag: &str,
+) -> Result<Listener, Box<dyn Error>> {
+    let port = cli::port(requested, variable, if interactive { preferred } else { 0 })?;
+    let error = match Listener::bind(ip, port, tls).await {
+        Ok(listener) => return Ok(listener),
+        Err(error) => error,
+    };
+    if !interactive
+        || !error
             .downcast_ref::<io::Error>()
             .is_some_and(|e| e.kind() == io::ErrorKind::AddrInUse)
     {
-        return format!("Port {port} is in use. Try {flag} 0 to pick an available port.").into();
+        return Err(error);
     }
-    error
+    // Only a default local port is a preference. Never move an explicitly
+    // configured listener or a public service to a different port.
+    if ip.is_loopback() && requested.is_none() && env::var_os(variable).is_none() {
+        return Listener::bind(ip, 0, tls).await;
+    }
+    Err(format!("Port {port} is in use. Try {flag} 0 to pick an available port.").into())
 }
 
 fn port(name: &str) -> io::Result<u16> {

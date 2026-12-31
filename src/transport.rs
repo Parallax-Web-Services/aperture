@@ -153,6 +153,10 @@ impl Listener {
         Ok(Self { tcp, secure })
     }
 
+    pub fn local_port(&self) -> io::Result<u16> {
+        Ok(self.tcp.local_addr()?.port())
+    }
+
     pub fn url(&self) -> io::Result<String> {
         let scheme = if self.secure.is_some() {
             "https"

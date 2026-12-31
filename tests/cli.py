@@ -27,8 +27,9 @@ class HumanCli(unittest.TestCase):
         return result.stdout if success else result.stderr
 
     @contextmanager
-    def serve(self, *args):
-        with subprocess.Popen(["aperture", "serve", *args, "--port", "0", "--admin-port", "0"],
+    def serve(self, *args, defaults=False):
+        ports = [] if defaults else ["--port", "0", "--admin-port", "0"]
+        with subprocess.Popen(["aperture", "serve", *args, *ports],
                               env=self.env, cwd=self.root, stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE, bufsize=0) as process:
             try:
@@ -82,6 +83,25 @@ class HumanCli(unittest.TestCase):
             self.assertIn("Uptime", self.cli("status", "--admin-port", str(admin)))
             self.assertIn("--port 0", self.cli("serve", "--port", str(site), success=False))
         self.assertIn("Cannot read", self.cli("status", "--admin-port", str(admin), success=False))
+
+    def test_busy_default_ports_select_free_listeners_but_environment_ports_stay_strict(self):
+        # A busy default on the test host should also trigger the fallback.
+        import errno
+        for port in (8080, 8081):
+            listener = self.enterContext(socket.socket())
+            try:
+                listener.bind(("127.0.0.1", port))
+                listener.listen()
+            except OSError as exc:
+                if exc.errno != errno.EADDRINUSE:
+                    raise
+        with self.serve(defaults=True) as (site, admin):
+            self.assertNotIn(site, [8080, 8081])
+            self.assertNotIn(admin, [8080, 8081])
+            self.assertIn(b"Aperture is running", self.get(site)[1])
+            self.assertIn("Uptime", self.cli("status", "--admin-port", str(admin)))
+            self.env["APERTURE_STREAM_PORT"] = str(site)
+            self.assertIn("in use", self.cli("serve", success=False))
 
     def test_public_directory_runs_in_the_static_worker(self):
         folder = self.root / "my public files"
