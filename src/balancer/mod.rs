@@ -41,7 +41,11 @@ const PROBE_INTERVAL: Duration = Duration::from_secs(1);
 const READY_TTL: Duration = Duration::from_secs(6);
 const RECENT: usize = 32;
 
-fn read_settings_file(path: &Path, limit: u64, description: &str) -> io::Result<Vec<u8>> {
+pub(crate) fn read_settings_file(
+    path: &Path,
+    limit: u64,
+    description: &str,
+) -> io::Result<Vec<u8>> {
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32)
@@ -297,6 +301,7 @@ struct Routing {
     limit: usize,
     backends: Vec<Backend>,
     site_body_limits: BTreeMap<String, usize>,
+    default_timeouts: RequestTimeouts,
     site_timeouts: BTreeMap<String, RequestTimeouts>,
     source: Option<fabric::Source>,
 }
@@ -430,6 +435,7 @@ impl Routing {
             mode: config.mode,
             limit: config.max_in_flight_per_backend,
             site_body_limits: config.site_body_limits,
+            default_timeouts: RequestTimeouts::default(),
             site_timeouts,
             backends,
             source,
@@ -453,7 +459,7 @@ impl Routing {
 
     fn timeouts(&self, site: Option<&str>) -> RequestTimeouts {
         site.and_then(|name| self.site_timeouts.get(name).copied())
-            .unwrap_or_default()
+            .unwrap_or(self.default_timeouts)
     }
 }
 
@@ -468,8 +474,16 @@ impl Balancer {
         Self::new(path, Routing::parse(bytes)?)
     }
 
-    pub async fn preview(address: std::net::SocketAddrV4, laravel: bool) -> Result<Arc<Self>, Failure> {
-        let (name, path) = if laravel { ("laravel", "/up") } else { ("static", "/index.html") };
+    pub async fn preview(
+        address: std::net::SocketAddrV4,
+        kind: crate::preview::Kind,
+    ) -> Result<Arc<Self>, Failure> {
+        let name = kind.name();
+        let path = if kind.php() {
+            "/_aperture/ready"
+        } else {
+            "/index.html"
+        };
         let config = serde_json::json!({
             "mode": "round_robin",
             "backends": [{"name": name, "address": address, "health_path": path}]
@@ -477,11 +491,23 @@ impl Balancer {
         let mut routes = Routing::parse(Some(serde_json::to_vec(&config)?.into()))?;
         let backend = &mut routes.backends[0];
         // The loopback-only preview checks Host before forwarding the public port.
-        if laravel {
+        if kind.php() {
+            // A cold PHP checkout can take longer than a production origin.
+            // Keep the request deadline and any explicit response limit.
+            if std::env::var_os("APERTURE_UPSTREAM_RESPONSE_TIMEOUT_SECS").is_none() {
+                routes.default_timeouts.response = routes.default_timeouts.request;
+            }
             backend.application_host = Some(HeaderValue::from_static("127.0.0.1"));
         }
-        if !backend.target.ready(&backend.probe, backend.application_host.clone()).await {
-            return Err(format!("The {name} site did not pass its {path} check. Check the project setup and logs.").into());
+        if !backend
+            .target
+            .ready(&backend.probe, backend.application_host.clone())
+            .await
+        {
+            return Err(format!(
+                "The {name} site did not pass its {path} check. Check the project setup and logs."
+            )
+            .into());
         }
         let pool = Self::new(None, routes)?;
         pool.lock().servers.get_mut(name).unwrap().checked = Some((Instant::now(), true));
@@ -830,7 +856,13 @@ impl Drop for Dispatch {
 }
 
 async fn proxy(State(pool): State<Arc<Balancer>>, request: Request) -> Response {
-    if pool.config_path.is_none() && !status::loopback_authority(&request) {
+    if pool.config_path.is_none()
+        && !status::loopback_authority(&request)
+        && request
+            .extensions()
+            .get::<crate::link::Verified>()
+            .is_none()
+    {
         return StatusCode::FORBIDDEN.into_response();
     }
     proxy_request(pool, request, None).await

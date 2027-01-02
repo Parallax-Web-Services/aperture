@@ -5,7 +5,9 @@ mod cli;
 mod files;
 mod ingress;
 mod limits;
+mod link;
 mod preview;
+mod site_config;
 mod transport;
 mod vhost;
 
@@ -165,26 +167,14 @@ impl DatabasePing {
 
 async fn start(app: Application, command: Option<cli::Serve>) -> Result<(), Box<dyn Error>> {
     let interactive = command.is_some();
-    let options = command.unwrap_or_default();
-    if let Some(root) = options.directory.as_ref().or(options.laravel.as_ref()) {
-        for name in [
-            "APERTURE_BALANCER_CONFIG",
-            "APERTURE_VHOST_DIR",
-            "APERTURE_TRUSTED_PROXY",
-            "APERTURE_WORKER_CONTROL_DIR",
-            "APERTURE_STREAM_BIND",
-            "APERTURE_CERTBOT_LIVE_DIR",
-        ] {
-            if env::var_os(name).is_some() {
-                return Err(format!("Unset {name} before starting a local preview.").into());
-            }
+    let mut options = command.unwrap_or_default();
+    if interactive && let Some(site) = preview::Site::resolve(&mut options)? {
+        if let Some(host) = &options.linked_host {
+            let (cert, key) = link::certificate(host).await?;
+            options.cert = Some(cert);
+            options.key = Some(key);
         }
-        if options.laravel.is_some() && env::var_os("APERTURE_TLS_CERT").is_some() {
-            return Err(
-                "Unset APERTURE_TLS_CERT and APERTURE_TLS_KEY for a local Laravel preview.".into(),
-            );
-        }
-        let mut preview = preview::Preview::start(root, options.laravel.is_some()).await?;
+        let mut preview = preview::Preview::start(site, options.linked_host.is_some()).await?;
         let gateway = serve(app, &options, true, preview.pool.clone());
         return preview.supervise(gateway).await;
     }
@@ -225,13 +215,17 @@ async fn serve(
         interactive,
         options.port,
         "APERTURE_STREAM_PORT",
-        8080,
+        if options.linked_host.is_some() {
+            8443
+        } else {
+            8080
+        },
         "--port",
     )
     .await?;
     let admin_listener = bind_listener(
         loopback,
-        tls.as_ref(),
+        tls.as_ref().filter(|_| options.linked_host.is_none()),
         interactive,
         options.admin_port,
         "APERTURE_ADMIN_PORT",
@@ -295,6 +289,10 @@ async fn serve(
         .route(HEALTH_PATH, get_service(app.into_router().into_service()))
         .route_layer(laravel::axum::middleware::from_fn(aperture::pages::health));
     let (stream, admin) = balancer.routes(stream, admin, registry.as_ref());
+    let stream = match options.linked_host.as_deref() {
+        Some(host) => link::guard(stream, host, stream_listener.local_port()?),
+        None => stream,
+    };
     let stream = match trusted_proxy {
         Some(peer) => ingress::mount(stream, peer),
         None => stream,
@@ -317,7 +315,11 @@ async fn serve(
     balancer.monitor(shutdown.clone());
 
     if interactive {
-        println!("Site     {}", stream_listener.url()?);
+        if let Some(host) = &options.linked_host {
+            println!("Site     https://{host}:{}", stream_listener.local_port()?);
+        } else {
+            println!("Site     {}", stream_listener.url()?);
+        }
         println!("Status   {}/server-status", admin_listener.url()?);
         println!("Press Ctrl+C to stop.");
         let admin_port = admin_listener.local_port()?;

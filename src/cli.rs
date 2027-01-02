@@ -15,7 +15,7 @@ use crate::{DatabasePing, VhostAdd, VhostBind, Vhosts, balancer};
     name = "aperture",
     version,
     about = "Serve a site and manage an Aperture web server.",
-    after_help = "Try it:\n  aperture serve               Start on localhost\n  aperture serve public        Preview a static site\n  aperture serve --laravel .   Run a trusted Laravel project\n  aperture status              Check the running server\n\nGuides: https://aperture.parallax.link/docs/cli"
+    after_help = "Try it:\n  aperture serve               Detect this project\n  aperture serve public        Preview a static site\n  aperture link shop           Preview https://shop.localhost\n  aperture status              Check the running server\n\nGuides: https://aperture.parallax.link/docs/cli"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -26,6 +26,8 @@ struct Cli {
 enum Action {
     /// Start a local server. Press Ctrl+C to stop.
     Serve(Serve),
+    /// Preview this project at a local HTTPS address.
+    Link(crate::link::Link),
     /// Show uptime, requests and workers on the local gateway.
     Status {
         /// Port printed next to the status URL.
@@ -71,7 +73,7 @@ enum Host {
 
 #[derive(Default, clap::Args)]
 #[command(
-    after_help = "Examples:\n  aperture serve\n  aperture serve dist --port 9000\n  aperture serve --laravel .\n  aperture serve --config pool.json --registry hosts\n\nWith no site or pool, the welcome page serves no files. Local previews use loopback only."
+    after_help = "Examples:\n  aperture serve\n  aperture serve dist --port 9000\n  aperture serve --laravel .\n  aperture serve --wordpress .\n  aperture serve --config site.conf\n  aperture serve --config pool.json --registry hosts\n\nDetects Laravel, WordPress and static sites here. Only run PHP projects you trust.\nUse --welcome to skip detection. Local previews use loopback only."
 )]
 pub struct Serve {
     /// Public static directory containing index.html.
@@ -80,7 +82,15 @@ pub struct Serve {
     /// Run a trusted Laravel app with PHP's local development server.
     #[arg(long, value_name = "PROJECT", conflicts_with_all = ["config", "registry", "cert"])]
     pub laravel: Option<PathBuf>,
-    /// Path to the gateway routing file.
+    /// Run a trusted WordPress installation with PHP.
+    #[arg(long, value_name = "PROJECT", conflicts_with_all = ["directory", "laravel", "config", "registry", "cert"])]
+    pub wordpress: Option<PathBuf>,
+    /// Show the welcome page without running this project.
+    #[arg(long, conflicts_with_all = ["directory", "laravel", "wordpress", "config", "registry"])]
+    pub welcome: bool,
+    #[arg(skip)]
+    pub linked_host: Option<String>,
+    /// Aperture pool JSON or a supported Nginx or Apache static site file.
     #[arg(long, short)]
     pub config: Option<PathBuf>,
     /// Directory containing registered hostnames.
@@ -139,6 +149,7 @@ pub fn parse() -> Result<Start, Box<dyn Error>> {
     }
     let action = Cli::parse().action;
     match action {
+        Action::Link(link) => return Ok(Start::Server(Some(link.prepare()?))),
         Action::Serve(options) => return Ok(Start::Server(Some(options))),
         Action::Origin { config } => {
             crate::limits::configure()?;
@@ -188,7 +199,7 @@ pub async fn welcome() -> laravel::axum::response::Html<String> {
     html.push_str(r#"<main class="wrap notice"><article><p class="state">LOCAL SERVER</p>
 <h1><span>Aperture is running.</span></h1>
 <p>Press Ctrl+C in your terminal to stop this server.</p>
-<p>Serve a static site with <code>aperture serve public</code> or start a Laravel project with <code>aperture serve --laravel .</code>.</p>
+<p>Run <code>aperture serve</code> in a trusted Laravel, WordPress or static site directory. You can also choose a folder with <code>aperture serve public</code>.</p>
 <p><a href="https://aperture.parallax.link/docs/cli">Read the CLI guide</a></p>
 </article></main>"#);
     laravel::axum::response::Html(html)

@@ -2,11 +2,46 @@
 
 [Documentation index](../README.md) · [Architecture](architecture.md) · [Acceptance tests](testing-and-acceptance.md)
 
-## Status and purpose
+## Use your existing site configuration
 
-**Accepted direction:** Aperture is a replacement web server built in Laravel Rust. Existing Apache and Nginx configurations are first-class inputs. Compatibility means preserving the behavior an application depends on, including access restrictions, rather than merely importing recognizable directive names into a dashboard.
+Aperture reads an Apache or Nginx site file in place. The file stays the source of truth. For a local preview of **one static site**, run the command for your server.
 
-The initial Apache target is the **2.4 family**, with an exact reference release selected for each compatibility profile. Nginx profiles likewise pin a release and build. No profile is implemented or certified by this document. The compiler structure, profile fields, and coverage categories below are proposed engineering contracts.
+### Nginx
+
+```sh
+aperture serve --config /etc/nginx/sites-enabled/shop.conf --port 9000
+```
+
+### Apache
+
+```sh
+aperture serve --config /etc/apache2/sites-enabled/shop.conf --port 9000
+```
+
+Use the path to your site's own file. Open the printed **Site** URL. Press **Ctrl+C** to stop. Restart after editing the file. Aperture reads it at startup and never rewrites it or generates a second configuration. Existing [JSON routing files](load-balancing.md) retain their separate live reload behavior.
+
+The optional `--port 9000` lets you run alongside an existing server. Omit it to use the configured port. A site without an explicit port uses the [ordinary preview defaults](cli.md#change-ports). The preview always binds to **127.0.0.1**, even for wildcard listeners. One server acts as the default for this listener. Use the local URL regardless of the configured server name. The preview restricts HTTP Host values to loopback names and leaves DNS and the running server untouched.
+
+## Static preview coverage
+
+Both dialects require an absolute, literal public directory containing `index.html`. The [static worker](static-sites.md) reads that directory inside its read-only sandbox. Its file type, link and hidden-file restrictions still apply. Use a self-contained site file of at most 64 KiB in UTF-8. Settings inherited from other files are outside this preview.
+
+| Server | Accepted configuration |
+| --- | --- |
+| Nginx | One `server` block, optionally wrapped in `http` with an optional empty `events` block. One `listen` with optional `default_server`, a literal `server_name`, `root`, `index index.html` and `autoindex off`. An optional `location /` can contain the root, index, autoindex and the exact static fallback `try_files $uri $uri/ =404`. |
+| Apache | A main site or one `<VirtualHost>`, `Listen`, a literal `ServerName`, `DocumentRoot` and `DirectoryIndex index.html`. One `<Directory>` matching the document root can declare `Options None` or `Options -Indexes`, `AllowOverride None`, `Require all granted` and the directory index. |
+
+The first unsupported directive stops startup with the file and line number. This includes external configuration files (`Include` or `include`), authentication, deny rules, rewrites, proxies, TLS options, PHP handlers and additional sites. The Apache preview also refuses a document root containing `.htaccess`. It cannot evaluate distributed rules in subdirectories or track changes to those rules. If your site relies on these features, keep it on the existing server. Removing rules to make a preview start can expose private files.
+
+### Test the same site on both servers
+
+After building the debug binaries, run the [configuration tests](../tests/config_cli.py) on Ubuntu 22.04 with Bubblewrap. The differential cases use Ubuntu Apache 2.4.52 and Nginx 1.18.0. Set `NGINX_REFERENCE` if the Nginx executable is outside `/usr/sbin`. Missing reference executables skip their respective comparisons.
+
+```sh
+python3 tests/config_cli.py
+```
+
+Each reference server loads the same unchanged site fragment as Aperture. The tests compare GET and HEAD status, successful response bytes, content type, content length and modification time for a small fixture. They also check port selection, source diagnostics and rejection of unsupported rules. Full Apache and Nginx equivalence remains a qualification goal.
 
 ## Define the reference environment
 
@@ -34,9 +69,9 @@ Aperture therefore needs a profile-specific capability registry. Equivalent iden
 
 Preserve branches proven inactive by the selected profile. Unknown directives inside those branches must not become active or cause an unsupported-directive rejection merely because Aperture encountered their text. Structural parsing and error behavior must match the pinned reference. A later capability change requires reevaluation and validation before activation.
 
-## Initial coverage plan
+## Broader coverage plan
 
-Every row is a target for fixtures, not an existing support claim.
+These fixture targets extend beyond the [static preview](#static-preview-coverage).
 
 | Area | Apache profile | Nginx profile |
 | --- | --- | --- |
@@ -63,4 +98,4 @@ An invalid live override must fail the affected request as the reference profile
 
 A site qualifies only when its active directives and exercised behaviors pass the differential suite in [testing and acceptance](testing-and-acceptance.md). Report parsed, implemented, verified, inactive, and unsupported constructs separately. Compatibility with configuration syntax does not promise binary module compatibility, every third-party extension, or every historical server release.
 
-The migration report must identify unresolved behavior before traffic moves. Existing certificate paths, runtime handlers, and isolation requirements must be validated together with [runtime support](runtime-support.md) and [native isolation](native-isolation.md). Pin initial profiles and record departures in [decisions](decisions.md).
+Identify unsupported behavior before traffic moves. Validate existing certificate paths, runtime handlers and isolation requirements together with [runtime support](runtime-support.md) and [native isolation](native-isolation.md). Pin initial profiles and record departures in [decisions](decisions.md).

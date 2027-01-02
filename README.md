@@ -10,21 +10,23 @@ The first hosting milestone pairs Aperture with Parallax Control Panel (PCP), th
 
 ## Run locally
 
-With Zefram, run `./aperture serve` from a configured project. The [Aperture CLI](docs/cli.md) also ships with Parallax CLI as `vendor/bin/aperture`.
+In Zefram, `composer run dev` starts Aperture alongside Vite, the queue and logs. Run `./aperture serve` for just the web server. [Parallax CLI](docs/cli.md) includes `vendor/bin/aperture` for Composer projects.
 
-For a standalone install on Linux x86-64 or WSL, run the installer once.
+For a standalone install on Linux x86-64 or ARM64, WSL 2 or macOS with Lima, run the installer once. Check the [platform requirements](docs/cli.md#platform-requirements) first.
 
 ```sh
 curl -fsSL https://aperture.parallax.link/install | sh
 ```
 
-Start the welcome page.
+Start in a trusted Laravel, WordPress or static site directory.
 
 ```sh
 aperture serve
 ```
 
-Open the printed **Site** URL. Press **Ctrl+C** to stop. To serve your own site, use `aperture serve public` for a static folder or `aperture serve --laravel .` in a trusted Laravel project. Run `aperture status` from another terminal to inspect requests and workers.
+Open the printed **Site** URL and press **Ctrl+C** to stop. Run `aperture status` in another terminal to inspect the gateway. Use `aperture link` for [local HTTPS](docs/local-https.md), or `aperture serve --welcome` to skip detection. PHP apps run under your account and use the project's configured database.
+
+Already have a static Nginx or Apache site? Run `aperture serve --config site.conf` to read that file in place. The [supported configuration](docs/configuration-compatibility.md) covers one local HTTP site. Unsupported directives stop startup.
 
 [Installation and command guide](docs/cli.md) · [Enable HTTPS and HTTP/3](docs/m0-streaming.md#enable-https-and-http3) · [Run the integration tests](docs/m0-streaming.md#transport-verification)
 

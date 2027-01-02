@@ -24,7 +24,13 @@ from vhosts import tls_request
 
 def call(port, method, path, body=None, headers=None):
     with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=6)) as client:
-        client.request(method, path, body=body, headers=headers or {})
+        try:
+            client.request(method, path, body=body, headers=headers or {})
+        except BrokenPipeError:
+            # A 413 based on Content-Length can arrive before sendall finishes.
+            # Still require the actual response, even on a fast loopback server.
+            if not isinstance(body, bytes) or len(body) <= MAX_BODY_BYTES:
+                raise
         response = client.getresponse()
         return response.status, response.getheaders(), response.read()
 
